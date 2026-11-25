@@ -48,12 +48,12 @@ export const industrialSubsectors = new Map<string, Set<keyof IndustrialSectors>
     ["rawMaterials", new Set(["metalFactory", "waterTreatment", "oilRig"])],
     ["agriculture", new Set(["forestry", "farm", "fishery"])],
     ["environment", new Set(["environmentControl", "recycling"])],
-    ["heavyIndustry", new Set(["metalFactory", "machineryFactory", "chemical", "construction", "powerPlant"])],
+    ["heavyIndustry", new Set(["machineryFactory", "chemical", "construction", "powerPlant"])],
     ["lightIndustry", new Set(["paperFactory", "consumerFactory", "foodFactory", "medicineFactory"])],
     ["services", new Set(["services", "tourism", "bank", "entertainmentIndustry", "religion", "logistics"])],
     ["publicServices", new Set(["government", "lawEnforcement", "education", "healthcare"])],
     ["military", new Set(["militaryEquipment", "defense"])],
-    ["mobility", new Set(["automotive", "spaceShips","spaceInfrastructure", "mobility"])],
+    ["mobility", new Set(["automotive", "spaceShips", "spaceInfrastructure", "mobility"])],
 ]);
 
 export type ReadonlyIndustrialSectors = Readonly<IndustrialSectors>;
