@@ -297,16 +297,15 @@ export function buildSectorBid(
 
 // Essential sectors get a minimum budget floor to ensure they can produce
 	// even with low money (treasury subsidies will cover the deficit).
-	// Only applies if sector has enough money for at least the minimum floor.
+// Only applies if sector has enough money for at least the minimum floor.
 	const ESSENTIAL_SECTORS = new Set([
 		"powerPlant",
 		"waterTreatment",
 		"healthcare",
 		"education",
 		"lawEnforcement",
-		"governance",
-		"logistics",
 		"government",
+		"logistics",
 	]);
 	const minBudgetRatio = ESSENTIAL_SECTORS.has(name) ? 0.5 : 0;
 	const minRequiredMoney = minBudgetRatio * totalOperatingCostAtFullScale;

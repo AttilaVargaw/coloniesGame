@@ -12,10 +12,11 @@ export function isPopulationReq(name: keyof Population | keyof Goods | "money"):
 
 export function IndustryBreakdown({ industry }: { industry: IndustryComponent; }) {
     const subsectors = [...industrialSubsectors.entries()];
+    const firstSubsector = subsectors[0]?.[0] ?? "rawMaterials";
 
     return (
-        <Tabs className="overflow-x-auto" defaultValue="energy">
-            <TabsList defaultValue="rawMaterials" style={{ height: "2em", width: "100%" }}>
+        <Tabs className="overflow-x-auto" defaultValue={firstSubsector}>
+            <TabsList style={{ height: "2em", width: "100%" }}>
                 {subsectors.map(([key]) => (
                     <TabsTrigger key={key} value={key}>{key}</TabsTrigger>
                 ))}

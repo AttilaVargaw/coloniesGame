@@ -84,15 +84,15 @@ describe('IndustryBreakdown', () => {
         renderWithTooltip(<IndustryBreakdown industry={industry} />)
         
         // Check tabs exist (they're buttons)
-        expect(screen.getByRole('tab', { name: 'energy' })).toBeInTheDocument()
         expect(screen.getByRole('tab', { name: 'rawMaterials' })).toBeInTheDocument()
+        expect(screen.getByRole('tab', { name: 'agriculture' })).toBeInTheDocument()
     })
 
     it('renders sector table headers for active tab', () => {
         const industry = createMockIndustry()
         renderWithTooltip(<IndustryBreakdown industry={industry} />)
         
-        // Energy tab is active by default
+        // rawMaterials tab is active by default (first subsector)
         expect(screen.getByText('Sector')).toBeInTheDocument()
         expect(screen.getByText('Tech Mult.')).toBeInTheDocument()
         expect(screen.getByText('Efficiency')).toBeInTheDocument()
@@ -108,8 +108,8 @@ describe('IndustryBreakdown', () => {
         const industry = createMockIndustry()
         renderWithTooltip(<IndustryBreakdown industry={industry} />)
         
-        // Click rawMaterials tab
-        screen.getByRole('tab', { name: 'rawMaterials' }).click()
+        // Click agriculture tab
+        screen.getByRole('tab', { name: 'agriculture' }).click()
         
         // Should still show table headers
         expect(screen.getByText('Sector')).toBeInTheDocument()
@@ -119,7 +119,9 @@ describe('IndustryBreakdown', () => {
         const industry = createMockIndustry()
         renderWithTooltip(<IndustryBreakdown industry={industry} />)
         
-        // Energy tab is active - powerPlant is stopped (0% utilization)
+        // rawMaterials tab is active - oilRig has 100% utilization, but we need a stopped sector in rawMaterials
+        // powerPlant is in heavyIndustry, not rawMaterials. Let's check heavyIndustry tab for powerPlant.
+        screen.getByRole('tab', { name: 'heavyIndustry' }).click()
         const utilizationCells = screen.getAllByText('0%')
         expect(utilizationCells.length).toBeGreaterThan(0)
     })

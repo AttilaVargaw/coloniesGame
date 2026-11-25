@@ -229,19 +229,9 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 }
 
 function applyPatch(industry: IndustryComponent, patch: IndustryTickPatch) {
-    // Handle non-cumulative goods: compute net flow from production - requirements
-    // Do NOT mutate the incoming patch
-    const goodsUpdate: Partial<Goods> = { ...patch.goods };
-    if(goodsUpdate) {
-        for(const key in goodsUpdate) {
-            if(NON_CUMULATING_GOODS.has(key as keyof Goods)) {
-                goodsUpdate[key as keyof Goods] = 
-                    (patch.goodsProduction?.[key as keyof Goods] ?? 0) - 
-                    (patch.goodsRequirements?.[key as keyof Goods] ?? 0);
-            }
-        }
-    }
-    mergeRecord(industry.goods, goodsUpdate);
+    // Patch.goods already contains the final goods state from finalizeGoods (including consumption)
+    // Just merge it directly - no need to recompute non-cumulative goods
+    mergeRecord(industry.goods, patch.goods);
 
     mergeRecord(industry.goodsRequirements, patch.goodsRequirements)
     mergeRecord(industry.goodsProduction, patch.goodsProduction)

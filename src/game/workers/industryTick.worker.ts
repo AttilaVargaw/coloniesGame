@@ -973,11 +973,10 @@ function processIndustry(
             (capitalPurchasesByGood[key] ?? 0);
     }
 
-    // Use GROSS production and total requirements (sector + capital) for finalization.
-    // This preserves offsetting production and consumption rather than erasing them.
-    // Pass mortality-adjusted population so waste is generated from end-of-tick population.
+    // Use currentGoods as the authoritative state (includes refunds, subsidies, etc.)
+    // finalizeGoods will apply production/consumption deltas on top of currentGoods
     const colonyGoodsChanges = finalizeGoods(
-        goods,
+        currentGoods,
         sumGoodsProduction,
         totalGoodsRequirements,
         fulfilledDemandQty,
