@@ -6,7 +6,7 @@ import { InfoComponent } from "@engine/components/infoComponent";
 import { PatronGoodInfo } from "./patronGoodInfo";
 import { useRef, useState, useCallback } from "react";
 import { useGameEvent } from "@/hooks/useGameEvent";
-import { DayPassedEvent, SelectionChangedEvent, IndustryUpdatedEvent } from "@/engine/lib/events";
+import { SelectionChangedEvent, IndustryUpdatedEvent } from "@/engine/lib/events";
 import { useSelectionChanged } from "@/hooks/useSelectionChanged";
 import { DialogInner } from "./DialogInner";
 import { GameDialogTabs } from "./DialogTabs";
@@ -19,15 +19,14 @@ export function ColoniesInforWindow() {
     currentColonyRef.current = currentColony
     useSelectionChanged(setCurrentColony);
 
-    useGameEvent(DayPassedEvent, useCallback(() => {
-        if(currentColonyRef.current?.getComponent(IndustryComponent)) {
-            setIndustry({ ...currentColonyRef.current.getComponent(IndustryComponent)! })
-        }
-    }, []))
-
     useGameEvent(IndustryUpdatedEvent, useCallback((entity) => {
-        if(currentColonyRef.current?.id === entity.id && entity.getComponent(IndustryComponent)) {
-            setIndustry({ ...entity.getComponent(IndustryComponent)! })
+        const industry = entity.getComponent(IndustryComponent)
+
+        if(currentColonyRef.current?.id === entity.id && industry) {
+            entity.id === "Caprica" && console.dir(
+                industry.goods.agriculturalGoods
+            )
+            setIndustry({ ...industry })
         }
     }, []))
 

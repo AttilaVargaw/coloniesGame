@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useGameEngine } from "./useGameContext"
 import type { EventBase } from "@/engine/lib/events"
 
@@ -19,4 +19,17 @@ export function useGameEvent<T extends EventBase>(
       currentEngine.unsubscribe(event, stableCallback)
     }
   }, [engine, event])
+}
+
+export function useGameRerender(intervalMs = 1000) {
+  const [, setTick] = useState(0)
+  const engine = useGameEngine()
+  
+  useEffect(() => {
+    if (!engine) return
+    const id = setInterval(() => {
+      setTick(t => t + 1)
+    }, intervalMs)
+    return () => clearInterval(id)
+  }, [engine, intervalMs])
 }

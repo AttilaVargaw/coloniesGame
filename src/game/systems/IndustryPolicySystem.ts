@@ -69,6 +69,7 @@ export class IndustryPolicySystem extends System {
         industry.colonyTreasury -= command.amount;
         industry.sectorInvestment[command.sector] = (industry.sectorInvestment[command.sector] ?? 0) + command.amount;
         this.engine?.reindexEntity(entity);
+        console.log("allocate buget")
         this.engine?.dispatchEvent(new IndustryUpdatedEvent(entity))
     }
 }

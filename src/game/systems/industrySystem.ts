@@ -4,7 +4,7 @@ import { SystemWithNodes } from "@engine/systems/system";
 import { DayPassedEvent, IndustryUpdatedEvent } from "@/engine/lib/events";
 import { IndustryTickCompletedEvent } from "@/engine/lib/events/IndustryTickCompletedEvent";
 import { Engine } from "@/engine/core/engine";
-import { Goods, NON_CUMULATING_GOODS, basePrices } from "../data/Goods";
+import { Goods, basePrices } from "../data/Goods";
 import { Population, PopulationBreakdown } from "../data/Population";
 import type { IndustryTickPatch } from "../workers/IndustryTickPatch";
 import type { SectorResult } from "../systems/generateIndustrialSector";
@@ -23,6 +23,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     private workerPool: IndustryWorkerPool | null = null;
     private tickCounter = 0;
     private latestAppliedTick = new Map<string, number>();
+    private pendingTicks = new Set<string>();
 
     private ensureWorkerPool() {
         if(!this.workerPool) {
@@ -37,7 +38,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 
     private getPriceSnapshot(entityId: string): PriceSnapshot {
         const marketPriceSystem = this.engine?.getSystem(MarketPriceSystem);
-        if (!marketPriceSystem) {
+        if(!marketPriceSystem) {
             // Fallback to base prices if MarketPriceSystem not registered
             return {
                 entityId,
@@ -47,7 +48,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             };
         }
         const committed = marketPriceSystem.getCommittedPrices(entityId);
-        if (committed) {
+        if(committed) {
             return {
                 entityId: committed.entityId,
                 sourceTick: committed.sourceTick,
@@ -87,7 +88,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             this.engine?.reindexEntity(entity);
 
             // Emit tick-completed event with metrics for economic history
-            if (patch.metrics) {
+            if(patch.metrics) {
                 this.engine?.dispatchEvent(
                     new IndustryTickCompletedEvent({
                         entity,
@@ -100,99 +101,106 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             // Emit general update event for UI/reactivity
             this.engine?.dispatchEvent(new IndustryUpdatedEvent(entity));
         }
+
+        // Clear pending flag for processed entities
+        for(const patch of event.patches) {
+            this.pendingTicks.delete(patch.entityId);
+        }
     };
 
     private onDayPassed = () => {
         this.ensureWorkerPool();
         this.tickCounter++;
 
-        const industries = this.nodes.map(({ entity, industry }) => {
-            const techMultipliers: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
-            const capitalStock: Record<keyof IndustrialSectors, Partial<Goods>> = {} as Record<keyof IndustrialSectors, Partial<Goods>>;
-            const money = industry.money;
-            const sectorGoods = {} as Record<keyof IndustrialSectors, Goods>;
+        const industries = this.nodes
+            .filter(({ entity }) => !this.pendingTicks.has(entity.id))
+            .map(({ entity, industry }) => {
+                this.pendingTicks.add(entity.id);
 
-            const bannedSectors = new Set<keyof IndustrialSectors>();
-            const lawMultiplier: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
-            for(const sectorKey of industry.activeSectors) {
-                lawMultiplier[sectorKey] = 1;
-            }
-            for(const lawId of industry.activeLaws) {
-                const law = laws.get(lawId);
-                if(!law) continue;
-                for(const effect of law.effects) {
-                    if(effect.type === "disable_sector" && effect.sector) {
-                        bannedSectors.add(effect.sector as keyof IndustrialSectors);
-                    }
-                    if(effect.type === "efficiency_penalty" && effect.sector) {
-                        const s = effect.sector as keyof IndustrialSectors;
-                        lawMultiplier[s] = (lawMultiplier[s] ?? 1) * effect.value;
+                const techMultipliers: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
+                const capitalStock: Record<keyof IndustrialSectors, Partial<Goods>> = {} as Record<keyof IndustrialSectors, Partial<Goods>>;
+                const money = industry.money;
+                const sectorGoods = {} as Record<keyof IndustrialSectors, Goods>;
+
+                const bannedSectors = new Set<keyof IndustrialSectors>();
+                const lawMultiplier: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
+                for(const sectorKey of industry.activeSectors) {
+                    lawMultiplier[sectorKey] = 1;
+                }
+                for(const lawId of industry.activeLaws) {
+                    const law = laws.get(lawId);
+                    if(!law) continue;
+                    for(const effect of law.effects) {
+                        if(effect.type === "disable_sector" && effect.sector) {
+                            bannedSectors.add(effect.sector as keyof IndustrialSectors);
+                        }
+                        if(effect.type === "efficiency_penalty" && effect.sector) {
+                            const s = effect.sector as keyof IndustrialSectors;
+                            lawMultiplier[s] = (lawMultiplier[s] ?? 1) * effect.value;
+                        }
                     }
                 }
-            }
-            const effectiveActiveSectors = new Set([...industry.activeSectors].filter(s => !bannedSectors.has(s)));
+                const effectiveActiveSectors = new Set([...industry.activeSectors].filter(s => !bannedSectors.has(s)));
 
-            // Calculate governance capacity and demand
-            let governanceCapacity = 0;
-            let totalGovernanceDemand = 0;
-            let lawEnforcementCapacity = 0;
-            let totalLawEnforcementDemand = 0;
-            let defenseCapacity = 0;
-            let totalDefenseDemand = 0;
-            for (const sectorKey of effectiveActiveSectors) {
-                const blueprint = industrySectorBlueprints.get(sectorKey);
-                if (blueprint) {
-                    if (blueprint.governanceCapacity) {
-                        governanceCapacity += blueprint.governanceCapacity;
+                // Calculate governance capacity and demand
+                let governanceCapacity = 0;
+                let totalGovernanceDemand = 0;
+                let lawEnforcementCapacity = 0;
+                let totalLawEnforcementDemand = 0;
+                let defenseCapacity = 0;
+                let totalDefenseDemand = 0;
+                for(const sectorKey of effectiveActiveSectors) {
+                    const blueprint = industrySectorBlueprints.get(sectorKey);
+                    if(blueprint) {
+                        if(blueprint.governanceCapacity) {
+                            governanceCapacity += blueprint.governanceCapacity;
+                        }
+                        totalGovernanceDemand += blueprint.governanceDemand ?? 0;
+                        if(blueprint.lawEnforcementCapacity) {
+                            lawEnforcementCapacity += blueprint.lawEnforcementCapacity;
+                        }
+                        totalLawEnforcementDemand += blueprint.lawEnforcementDemand ?? 0;
+                        if(blueprint.defenseCapacity) {
+                            defenseCapacity += blueprint.defenseCapacity;
+                        }
+                        totalDefenseDemand += blueprint.defenseDemand ?? 0;
                     }
-                    totalGovernanceDemand += blueprint.governanceDemand ?? 0;
-                    if (blueprint.lawEnforcementCapacity) {
-                        lawEnforcementCapacity += blueprint.lawEnforcementCapacity;
-                    }
-                    totalLawEnforcementDemand += blueprint.lawEnforcementDemand ?? 0;
-                    if (blueprint.defenseCapacity) {
-                        defenseCapacity += blueprint.defenseCapacity;
-                    }
-                    totalDefenseDemand += blueprint.defenseDemand ?? 0;
                 }
-            }
 
-            for(const sectorKey of effectiveActiveSectors) {
-                techMultipliers[sectorKey] = (industry.techMultipliers[sectorKey] ?? 1) * (lawMultiplier[sectorKey] ?? 1);
-                capitalStock[sectorKey] = industry.capitalStock[sectorKey] ?? {};
-                //@ts-ignore
-                // sectorGoods[sectorKey] = industry.sectorGoods[sectorKey] ?? createStarterWarehouse(0);
-            }
+                for(const sectorKey of effectiveActiveSectors) {
+                    techMultipliers[sectorKey] = (industry.techMultipliers[sectorKey] ?? 1) * (lawMultiplier[sectorKey] ?? 1);
+                    capitalStock[sectorKey] = industry.capitalStock[sectorKey] ?? {};
+                }
 
-            return {
-                entityId: entity.id,
-                activeSectors: effectiveActiveSectors,
-                goods: industry.goods,
-                population: industry.population,
-                techMultipliers,
-                capitalStock,
-                money,
-                sectorGoods,
-                settlementType: industry.settlementType,
-                allowedSectors: [...effectiveActiveSectors],
-                workerEfficiencyMultipliers: industry.workerEfficiencyMultipliers,
-                materialRequirementMultipliers: industry.materialRequirementMultipliers,
-                capitalMultipliers: industry.capitalMultipliers,
-                selectedMethod: industry.selectedMethod,
-                colonyTreasury: industry.colonyTreasury,
-                sectorInvestment: industry.sectorInvestment,
-                activeLaws: industry.activeLaws,
-                tick: this.tickCounter,
-                producerInventories: industry.producerInventories ?? {},
-                prices: this.getPriceSnapshot(entity.id),
-                governanceCapacity,
-                totalGovernanceDemand,
-                lawEnforcementCapacity,
-                totalLawEnforcementDemand,
-                defenseCapacity,
-                totalDefenseDemand,
-            };
-        });
+                return {
+                    entityId: entity.id,
+                    activeSectors: effectiveActiveSectors,
+                    goods: industry.goods,
+                    population: industry.population,
+                    techMultipliers,
+                    capitalStock,
+                    money,
+                    sectorGoods,
+                    settlementType: industry.settlementType,
+                    allowedSectors: [...effectiveActiveSectors],
+                    workerEfficiencyMultipliers: industry.workerEfficiencyMultipliers,
+                    materialRequirementMultipliers: industry.materialRequirementMultipliers,
+                    capitalMultipliers: industry.capitalMultipliers,
+                    selectedMethod: industry.selectedMethod,
+                    colonyTreasury: industry.colonyTreasury,
+                    sectorInvestment: industry.sectorInvestment,
+                    activeLaws: industry.activeLaws,
+                    tick: this.tickCounter,
+                    producerInventories: industry.producerInventories ?? {},
+                    prices: this.getPriceSnapshot(entity.id),
+                    governanceCapacity,
+                    totalGovernanceDemand,
+                    lawEnforcementCapacity,
+                    totalLawEnforcementDemand,
+                    defenseCapacity,
+                    totalDefenseDemand,
+                };
+            });
 
         this.workerPool?.tick(industries);
     };
@@ -215,14 +223,14 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             new Set([IndustryComponent]),
             (entity) => new IndustryNode(entity.getComponent(IndustryComponent)!, entity)
         ).subscribe(DayPassedEvent, this.onDayPassed);
-        
+
         // Reindex existing entities that have IndustryComponent
-        for (const entity of engine.getAllEntities()) {
-            if (entity.getComponent(IndustryComponent)) {
+        for(const entity of engine.getAllEntities()) {
+            if(entity.getComponent(IndustryComponent)) {
                 engine.reindexEntity(entity);
             }
         }
-        
+
         this.nodes = engine.getNodeList(IndustryNode);
         return this;
     }
