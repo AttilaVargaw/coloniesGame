@@ -418,6 +418,25 @@ function processIndustry(
     currentGoods = colonyGoodsAfterPurchase;
 
     // Execute sectors once with final allocations using non-cumulative flow
+    // Apply governance, lawEnforcement, defense penalties BEFORE execution
+    // by scaling bid.actualScale so both inputs and outputs scale consistently
+    const governanceRatio = totalGovernanceDemand > 0
+        ? Math.min(1, governanceCapacity / totalGovernanceDemand)
+        : 1;
+    const lawEnforcementRatio = totalLawEnforcementDemand > 0
+        ? Math.min(1, lawEnforcementCapacity / totalLawEnforcementDemand)
+        : 1;
+    const defenseRatio = totalDefenseDemand > 0
+        ? Math.min(1, defenseCapacity / totalDefenseDemand)
+        : 1;
+    const combinedRatio = governanceRatio * lawEnforcementRatio * defenseRatio;
+
+    if (combinedRatio < 1) {
+        for (const bid of finalSectorBids) {
+            bid.actualScale = bid.actualScale * combinedRatio;
+        }
+    }
+
     const execResult = executeNonCumulativeFlow(
         finalSectorBids,
         colonyGoodsAfterPurchase,
@@ -442,34 +461,6 @@ function processIndustry(
         sumGoodsRequirements,
         sumGoodsProduction,
     } = execResult;
-
-    // Apply governance, lawEnforcement, defense penalties - combined into single pass
-    const governanceRatio = totalGovernanceDemand > 0
-        ? Math.min(1, governanceCapacity / totalGovernanceDemand)
-        : 1;
-    const lawEnforcementRatio = totalLawEnforcementDemand > 0
-        ? Math.min(1, lawEnforcementCapacity / totalLawEnforcementDemand)
-        : 1;
-    const defenseRatio = totalDefenseDemand > 0
-        ? Math.min(1, defenseCapacity / totalDefenseDemand)
-        : 1;
-    const combinedRatio = governanceRatio * lawEnforcementRatio * defenseRatio;
-
-    if (combinedRatio < 1) {
-        // Scale down all production
-        for (const key of GOODS_KEYS) {
-            sumGoodsProduction[key] = (sumGoodsProduction[key] ?? 0) * combinedRatio;
-        }
-        // Scale down sector production in results
-        const sectorResultsArray = Object.values(sectorResults);
-        for (const result of sectorResultsArray) {
-            if (result?.producedGoods) {
-                for (const key of GOODS_KEYS) {
-                    result.producedGoods[key] = (result.producedGoods[key] ?? 0) * combinedRatio;
-                }
-            }
-        }
-    }
 
     // Reconcile aggregate consumption against individual sector results.
     // sumGoodsRequirements is the aggregate accounting field; each sector's
@@ -980,6 +971,7 @@ function processIndustry(
         sumGoodsProduction,
         totalGoodsRequirements,
         fulfilledDemandQty,
+        capitalPurchasesByGood,
         mortalityAdjustedPopulation
     );
 
@@ -1593,8 +1585,9 @@ function calculateMarketRatios(
 function finalizeGoods(
     currentGoods: Goods,
     sumGoodsProduction: Goods,
-    sumGoodsRequirements: Goods,
+    totalGoodsRequirements: Goods,
     populationConsumption: Partial<Goods>,
+    capitalPurchasesByGood: Partial<Goods>,
     population: Population
 ): Goods {
     const epsilon = 1e-9;
@@ -1602,16 +1595,16 @@ function finalizeGoods(
 
     // Validate complete Goods schema — every good key must be present and valid
     for(const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
-        const opening = currentGoods[goodKey] ?? 0;
         const production = sumGoodsProduction[goodKey] ?? 0;
-        const requirements = sumGoodsRequirements[goodKey] ?? 0;
+        const totalRequirements = totalGoodsRequirements[goodKey] ?? 0;
         const consumption = populationConsumption[goodKey] ?? 0;
+        const capitalPurchases = capitalPurchasesByGood[goodKey] ?? 0;
 
         for(const [label, value] of [
-            ["opening inventory", opening],
             ["production", production],
-            ["requirements", requirements],
+            ["totalRequirements", totalRequirements],
             ["population consumption", consumption],
+            ["capital purchases", capitalPurchases],
         ] as const) {
             if(!Number.isFinite(value) || value < 0) {
                 throw new Error(`Invalid ${label} for ${goodKey}: ${value}`);
@@ -1622,9 +1615,19 @@ function finalizeGoods(
         if(goodKey === "waste") continue;
 
         const isNonCumulative = NON_CUMULATING_GOODS.has(goodKey);
-        let closing = isNonCumulative
-            ? production - requirements - consumption
-            : opening + production - requirements - consumption;
+        let closing: number;
+
+        if (isNonCumulative) {
+            // Non-cumulative: closing = production - sectorConsumption - householdConsumption
+            // totalRequirements = sectorConsumption + capitalPurchases
+            // sectorConsumption = totalRequirements - capitalPurchases
+            const sectorConsumption = totalRequirements - capitalPurchases;
+            closing = production - sectorConsumption - consumption;
+        } else {
+            // Cumulative: currentGoods already = opening - sectorConsumption (after refunds)
+            // Final = currentGoods + production - householdConsumption - capitalPurchases
+            closing = currentGoods[goodKey] + production - consumption - capitalPurchases;
+        }
 
         if(!Number.isFinite(closing)) {
             throw new Error(`Inventory overflow for ${goodKey}`);
