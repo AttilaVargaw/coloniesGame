@@ -175,10 +175,10 @@ export function SectorRow({
                     <span className="text-green-400">
                         {convertToReadable(Math.round(revenue))}
                     </span>
-                    <span className="text-red-400">
+                    <span className="text-red-400 underline">
                         {convertToReadable(Math.round(laborCosts))} + {convertToReadable(Math.round(inputCosts))}
                     </span>
-                    <span className={`${profit >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                    <span className={`${profit >= 0 ? 'text-green-400' : 'text-red-400'}`} >
                         {convertToReadable(Math.round(profit))}
                     </span>
                 </div>
