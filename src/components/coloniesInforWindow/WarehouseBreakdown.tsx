@@ -8,7 +8,7 @@ import { colorBySign } from "./colorBySign";
 import { ResourceIcon, RESOURCE_NAMES } from "@/components/icons/ResourceIcon";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 
-const warehousePriceMemory: Partial<Record<keyof Goods, number>> = {};
+// const warehousePriceMemory: Partial<Record<keyof Goods, number>> = {};
 
 function getSectorCostPerUnit(
     sectorKey: keyof IndustrialSectors,

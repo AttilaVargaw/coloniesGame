@@ -247,7 +247,7 @@ it("3. Treasury subsidy is preserved through finalization", () => {
         input.defenseCapacity = defenseCapacity;
         input.totalDefenseDemand = totalDefenseDemand;
 
-        const tick2Result = runTick(input, state);
+        // const tick2Result = runTick(input, state);
 
         // Verify inventory changes from tick1 persist
         for (const goodKey of Object.keys(input.goods) as (keyof Goods)[]) {

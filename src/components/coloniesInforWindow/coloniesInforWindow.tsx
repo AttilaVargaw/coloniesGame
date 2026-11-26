@@ -1,62 +1,106 @@
 import { LabelComponent } from "@engine/components/label";
-import { Entity } from "@engine/entities/entity";
 import { DialogContent, DialogTitle, Dialog, DialogHeader } from "../ui/dialog";
 import { IndustryComponent } from "@game/components/industryComponent";
-import { InfoComponent } from "@engine/components/infoComponent";
-import { PatronGoodInfo } from "./patronGoodInfo";
-import { useRef, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { useGameEvent } from "@/hooks/useGameEvent";
-import { IndustryUpdatedEvent, SelectionChangedEvent } from "@/engine/lib/events";
-import { useSelectionChanged } from "@/hooks/useSelectionChanged";
+import { SelectionChangedEvent } from "@/engine/lib/events";
+import { TabsTrigger } from "../ui/tabs";
 import { DialogInner } from "./DialogInner";
 import { GameDialogTabs } from "./DialogTabs";
-import { TabsTrigger } from "../ui/tabs";
+import { Entity } from "@/engine/entities/entity";
+import { InfoComponent } from "@/engine/components/infoComponent";
+import { PatronGoodInfo } from "./patronGoodInfo";
+import { useGameEngine } from "@/hooks/useGameContext";
+import { IndustrySystem } from "@/game/systems/industrySystem";
+// import { PatronGoodInfo } from "./patronGoodInfo";
+
+type ColonySnapshot = {
+    industry: Omit<IndustryComponent, "entity">;
+    label: Omit<LabelComponent, "entity">;
+    id: string;
+    info?: Omit<InfoComponent, "entity">
+};
+
+function createColonySnapshot(entity: Entity): ColonySnapshot | null {
+    const industryComponent = entity.getComponent(IndustryComponent);
+    const labelComponent = entity.getComponent(LabelComponent);
+    const infoComponent = entity.getComponent(InfoComponent);
+
+    if(!industryComponent || !labelComponent) {
+        return null;
+    }
+
+    //oxlint-disable-next-line
+    const { entity: _, dispose: _dispose, ...industry } = industryComponent;
+
+    //oxlint-disable-next-line
+    const { entity: __, dispose: __dispose, ...label } = labelComponent;
+
+    let info
+
+    if(infoComponent) {
+        //oxlint-disable-next-line
+        const { entity: ___entity, dispose, ...rest } = infoComponent;
+
+        info = rest
+    }
+
+    return {
+        id: entity.id,
+        industry,
+        label,
+        info
+    };
+}
 
 export function ColoniesInforWindow() {
-    const [industry, setIndustry] = useState<IndustryComponent | null>(null)
-    const [currentColony, setCurrentColony] = useState<Entity>()
-    const currentColonyRef = useRef(currentColony)
-    currentColonyRef.current = currentColony
-    useSelectionChanged(setCurrentColony);
+    const [currentData, setCurrentData] = useState<ColonySnapshot | null>(null);
 
-    useGameEvent(IndustryUpdatedEvent, useCallback((entity) => {
-        const industry = entity.getComponent(IndustryComponent)
+    const game = useGameEngine()
 
-        if(currentColonyRef.current?.id === entity.id && industry) {
-            entity.id === "Caprica" && console.dir(
-                industry.goods.agriculturalGoods
-            )
-            setIndustry({ ...industry })
+    useEffect(() => {
+        if(game) {
+            function updateHandler(industry: IndustryComponent) {
+                setCurrentData(current => {
+                    if(!current || current.id !== industry.entityId) {
+                        return current;
+                    }
+                    console.log("update ui")
+
+                    return createColonySnapshot(industry.entity!);
+                });
+
+            }
+
+            const industrySystem = game!.getSystem(IndustrySystem)!
+            industrySystem.subscribeToInstantUpdate(updateHandler)
+
+            return () => {
+                industrySystem.unsubscribeToInstantUpdate(updateHandler)
+            }
         }
-    }, []))
+    }, [game])
 
     useGameEvent(SelectionChangedEvent, ({ type, data }) => {
-        if(type === "colony") {
-            if(data) {
-                setCurrentColony(data)
-                setIndustry({ ...data.getComponent(IndustryComponent)! })
-            }
+        if(type === "colony" && data) {
+            setCurrentData(createColonySnapshot(data));
         } else {
-            setCurrentColony(undefined)
-            setIndustry(null)
+            setCurrentData(null);
         }
-    })
+    });
 
-    const name = currentColony?.getComponent(LabelComponent)
-    const info = currentColony?.getComponent(InfoComponent)
-
-    return <Dialog modal={false} open={!!currentColony}>
+    return <Dialog modal={false} open={!!currentData}>
         <DialogContent className="bg-[#1c1c1c] text-white min-w-7xl" onCloseButtonClick={() => {
-            setCurrentColony(undefined)
-            setIndustry(null)
+            setCurrentData(null)
+            // setIndustry(null)
         }}>
             <DialogHeader>
-                <DialogTitle>{name?.text}</DialogTitle>
+                <DialogTitle>{currentData?.label.text}</DialogTitle>
             </DialogHeader>
             <div style={{
                 height: "75vh",
             }}>
-                {info && <PatronGoodInfo info={info} />}
+                {currentData?.info && <PatronGoodInfo info={currentData.info} />}
                 <GameDialogTabs
                     triggers={[
                         <TabsTrigger key="summary" value="summary">Summary</TabsTrigger>,
@@ -67,7 +111,7 @@ export function ColoniesInforWindow() {
                         <TabsTrigger key="migration" value="migration">Migration</TabsTrigger>,
                     ]}
                 >
-                    {industry && <DialogInner industry={industry} />}
+                    {currentData && <DialogInner industry={currentData.industry} />}
                 </GameDialogTabs>
             </div>
         </DialogContent>

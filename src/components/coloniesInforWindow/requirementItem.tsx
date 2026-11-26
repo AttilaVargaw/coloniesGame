@@ -43,7 +43,7 @@ export function RequirementItem({ name, fullCapacityReq, currentCapacityReq, sat
         }
 
         return ret
-    }, [name, icon, fullCapacityReq, currentCapacityReq, satisfied, isStopped])
+    }, [fullCapacityReq, currentCapacityReq, satisfied, isStopped])
 
     return (
         <span style={{ flex: 1 }} className={cn('inline-flex', 'items-center', 'gap-1', color)}>

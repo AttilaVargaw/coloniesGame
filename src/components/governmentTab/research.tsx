@@ -415,7 +415,7 @@ export function Research({ colony }: { colony: Entity }) {
                 </TabsList>
                 {
                     [...techByAge].map(([type]) => (
-                        <TabsContent style={{ overflowY: "auto", overflowX: "auto" }} value={type}>
+                        <TabsContent key={type} style={{ overflowY: "auto", overflowX: "auto" }} value={type}>
                             <div style={{
                                 height: "calc(75vh - 2em)",
                                 overflowY: "auto",

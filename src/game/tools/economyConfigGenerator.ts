@@ -1377,8 +1377,8 @@ export function generateValidatedColonyConfig(
 		// Double capital goods for sectors that produce the failed good
 		if(validation.failedGood) {
 			const good = validation.failedGood.good;
-			const sectors = getSectorsMakingThisGood(good);
-			for(const sector of sectors) {
+			const sectors2 = getSectorsMakingThisGood(good);
+			for(const sector of sectors2) {
 				capitalStockMultipliers[sector] = (capitalStockMultipliers[sector] ?? 1) * 3;
 				initialGoodsMultipliers.set(good, (initialGoodsMultipliers.get(good) ?? 1) * 2);
 			}

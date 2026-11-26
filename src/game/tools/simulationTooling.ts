@@ -3,8 +3,7 @@ import { generateColonyConfig } from "./generateColonyConfig.ts";
 import { EconomicDashboard } from "../workers/economicIndicators.ts";
 import { TransactionLedger } from "../workers/transactionLedger.ts";
 import type { IndustryTickInput } from "../workers/IndustryTickInput.ts";
-import type { IndustryTickResult } from "../workers/IndustryTickResult.ts";
-import type { Population } from "../data/Population.ts";
+// import type { IndustryTickResult } from "../workers/IndustryTickResult.ts";
 import type { IndustrialSectors } from "../components/Factories.ts";
 import type { Goods } from "../data/Goods.ts";
 
@@ -126,16 +125,16 @@ export interface SimulationSummary {
 	maxGDP: number;
 }
 
-function sumValues(values: Iterable<number>): number {
-	return [...values].reduce((sum, value) => sum + value, 0);
-}
+// function sumValues(values: Iterable<number>): number {
+// 	return [...values].reduce((sum, value) => sum + value, 0);
+// }
 
-function sumPopulationWealth(population: Population): number {
-	return Object.values(population).reduce(
-		(sum, pop) => sum + (pop.wealth ?? 0),
-		0,
-	);
-}
+// function sumPopulationWealth(population: Population): number {
+// 	return Object.values(population).reduce(
+// 		(sum, pop) => sum + (pop.wealth ?? 0),
+// 		0,
+// 	);
+// }
 
 export function runScenario(
 	scenario: ScenarioSeed,

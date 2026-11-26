@@ -64,10 +64,22 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         };
     }
 
+    instantSubscriptions = new Set<(node: IndustryComponent) => void>()
+
+    subscribeToInstantUpdate(fn: (node: IndustryComponent) => void) {
+        this.instantSubscriptions.add(fn)
+    }
+
+    unsubscribeToInstantUpdate(fn: (node: IndustryComponent) => void) {
+        this.instantSubscriptions.delete(fn)
+    }
+
     private handleWorkerMessage = (event: { type: string; tick: number; patches: IndustryTickPatch[] }) => {
         if(event.type !== "result") {
             return
         }
+
+        console.log("Update done")
 
         const patchesMap = new Map(event.patches.map((r) => [r.entityId, r]));
 
@@ -80,6 +92,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             // Reject stale patches from previous ticks
             const lastTick = this.latestAppliedTick.get(entity.id) ?? -1;
             if(patch.tick <= lastTick) {
+                console.log("update rejected ")
                 continue;
             }
 
@@ -99,6 +112,9 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             }
 
             // Emit general update event for UI/reactivity
+            for(const handler of this.instantSubscriptions) {
+                handler(industry)
+            }
             this.engine?.dispatchEvent(new IndustryUpdatedEvent(entity));
         }
 
@@ -111,6 +127,8 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     private onDayPassed = () => {
         this.ensureWorkerPool();
         this.tickCounter++;
+
+        console.log("start update")
 
         const industries = this.nodes
             .filter(({ entity }) => !this.pendingTicks.has(entity.id))
@@ -212,6 +230,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         }
         this.engine?.unregisterNodeType(IndustryNode);
         this.engine?.unsubscribe(DayPassedEvent, this.onDayPassed);
+        this.instantSubscriptions.clear()
         super.removeFromEngine();
         return this;
     }

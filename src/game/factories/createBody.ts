@@ -383,7 +383,7 @@ export async function createBody({
                     body.addComponent(new AtmosphereComponent(atmosphereForArchetype(archetype, marker.color, marker.radius)))
                 }
             }
-        } catch (error) {
+        } catch(error) {
             console.warn(`Texture generation failed for ${name}:`, error)
         }
     }

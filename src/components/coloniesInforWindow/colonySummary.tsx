@@ -5,13 +5,13 @@ import { colorBySign, } from "./colorBySign";
 import { InfoComponent } from "@/engine/components/infoComponent";
 
 function sum(...args: number[]) {
-    let sum = 0
+    let ret = 0
 
     for(const it of args) {
-        sum += it
+        ret += it
     }
 
-    return sum
+    return ret
 }
 
 export function ColonySummary({ industry, info }: { industry: IndustryComponent; info?: InfoComponent }) {
