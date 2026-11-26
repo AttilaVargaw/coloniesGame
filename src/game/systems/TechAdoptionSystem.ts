@@ -172,6 +172,10 @@ export class TechAdoptionSystem extends SystemWithNodes<TechAdoptionNode> {
                     // Goods are always available; unlocks are informational for now.
                     break;
                 }
+                default: {
+                    // Unknown effect type - ignore
+                    break;
+                }
             }
         }
     }

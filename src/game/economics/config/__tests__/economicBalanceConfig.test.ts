@@ -13,9 +13,6 @@ import {
     BalancingExperiment,
     ExperimentResult,
 } from "../economicBalanceConfig";
-import { Goods } from "@game/data/Goods";
-import { Population } from "@game/data/Population";
-import type { IndustrialSectors } from "@game/components/Factories";
 
 describe("EconomicBalanceConfig", () => {
     describe("Default config", () => {
@@ -199,7 +196,7 @@ describe("EconomicBalanceConfig", () => {
                         treasuryBalance: 5000000,
                         activeSectors: 20,
                         stoppedSectors: [],
-                        prices: {} as Record<keyof Goods, number>,
+                        prices: {} as Record<string, number>,
                     },
                     diagnosticSummary: {
                         marketAlerts: 0,
@@ -218,7 +215,7 @@ describe("EconomicBalanceConfig", () => {
                         treasuryBalance: 5500000,
                         activeSectors: 21,
                         stoppedSectors: [],
-                        prices: {} as Record<keyof Goods, number>,
+                        prices: {} as Record<string, number>,
                     },
                     diagnosticSummary: {
                         marketAlerts: 1,

@@ -103,7 +103,9 @@ export class MoveNode extends EntityNode {
 }
 
 export class MoveSystem extends SystemWithNodes<MoveNode> {
-    handleEntityRemoved = (entity: Entity) => clearShipPath(entity)
+    static handleEntityRemoved(entity: Entity) {
+        clearShipPath(entity);
+    }
 
     // eslint-disable-next-line class-methods-use-this,no-empty-function
     protected updateNode(_node: MoveNode, _dT?: number): void {
@@ -344,7 +346,7 @@ export class MoveSystem extends SystemWithNodes<MoveNode> {
 
         this.engine =
             engine.subscribe(HourPassedEvent, this.moveNodes)
-            engine.subscribe(EntityRemovedEvent, this.handleEntityRemoved)
+            engine.subscribe(EntityRemovedEvent, MoveSystem.handleEntityRemoved)
         engine.registerNodeType(MoveNode,
             new Set([PositionComponent, JumpDriveComponent, SensorSuiteComponent]),
             (entity) => {
@@ -369,7 +371,7 @@ export class MoveSystem extends SystemWithNodes<MoveNode> {
         this.engine.unregisterNodeType(MoveNode)
 
         this.engine.unsubscribe(HourPassedEvent, this.moveNodes)
-        this.engine.unsubscribe(EntityRemovedEvent, this.handleEntityRemoved)
+        this.engine.unsubscribe(EntityRemovedEvent, MoveSystem.handleEntityRemoved)
         super.removeFromEngine()
 
         return this

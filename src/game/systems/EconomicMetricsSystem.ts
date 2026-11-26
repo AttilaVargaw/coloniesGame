@@ -25,11 +25,11 @@ export class EconomicMetricsSystem extends System {
     }
 
     private handleTickCompleted = (data: IndustryTickCompletedData) => {
-        const snapshot = this.calculateMetrics(data.metrics);
+        const snapshot = EconomicMetricsSystem.calculateMetrics(data.metrics);
         this.metricsHistory.addSnapshot(snapshot);
     };
 
-    private calculateMetrics(data: IndustryTickMetricsData): EconomicMetricsSnapshot {
+    private static calculateMetrics(data: IndustryTickMetricsData): EconomicMetricsSnapshot {
         const sectorOutput: Record<string, number> = {};
         let totalOutput = 0;
         for (const [sector, production] of Object.entries(data.goodsProduction)) {

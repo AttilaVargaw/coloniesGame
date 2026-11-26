@@ -87,8 +87,9 @@ export class WebglRenderManager {
     }
 
     render() {
-        const glCanvas = this.engine?.getCanvas("webgl2")!
-        const canvas = this.engine!.getCanvas("2d")!
+        const glCanvas = this.engine?.getCanvas("webgl2")
+        const canvas = this.engine?.getCanvas("2d")
+        if (!glCanvas || !canvas) return
 
         const gl = glCanvas.getContext("webgl2")!
         const ctx = canvas.getContext("2d")!

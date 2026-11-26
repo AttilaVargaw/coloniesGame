@@ -1292,16 +1292,14 @@ function processIndustry(
 
     const conservation = ledger.verifyConservation(openingBalances, closingBalances);
     if(!conservation.valid) {
-        const largestErrors = Object.entries(conservation.accountErrors)
-            .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-            .slice(0, 10);
-
         // comented, so the program runs without lag
         // console.warn(
         //     `[IndustryTick] Money conservation violated for ${entityId}, continuing anyway`,
         //     {
         //         totalError: conservation.error,
-        //         largestAccountErrors: largestErrors,
+        //         largestAccountErrors: Object.entries(conservation.accountErrors)
+        //             .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
+        //             .slice(0, 10),
         //         openingBalances,
         //         closingBalances,
         //         transactionDeltas: Object.fromEntries(ledger.getAccountDeltas()),

@@ -1,6 +1,4 @@
 import { Goods } from "@game/data/Goods";
-import { Population } from "@game/data/Population";
-import type { IndustrialSectors } from "@game/components/Factories";
 
 export interface PriceAdjustmentConfig {
     sensitivity: number;

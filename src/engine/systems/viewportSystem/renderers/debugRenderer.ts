@@ -19,13 +19,13 @@ export class DebugRenderer extends System {
     private frameTimeSamples: number[] = []
     private camera?: Camera
     private rectRenderer: WebGLRectRenderer
-    private debugManager: DebugManager
+    private debugManager?: DebugManager
 
     constructor(private viewport: ViewportSystem) {
         super()
 
         this.rectRenderer = viewport.webglManager.getRectRenderer()
-        this.debugManager = viewport.engineRef?.getDebugManager()!
+        this.debugManager = viewport.engineRef?.getDebugManager()
     }
 
     addToEngine(engine: Engine): this {
@@ -73,7 +73,7 @@ export class DebugRenderer extends System {
         ctx.shadowBlur = 4
         ctx.textAlign = "left"
         ctx.textBaseline = "top"
-        const y = this.debugManager.debugflags.showFpsCounter ? 32 : 10
+        const y = this.debugManager?.debugflags.showFpsCounter ? 32 : 10
         ctx.fillText(`Frame: ${avg.toFixed(1)}ms (${(1000 / Math.max(1, avg)).toFixed(0)}fps) max ${max.toFixed(1)}ms`, 64, y)
         ctx.restore()
     }
@@ -112,7 +112,7 @@ export class DebugRenderer extends System {
                 showCullingOverlay,
                 showFrameTime,
                 showClickBoxes }
-        } = this.debugManager
+        } = this.debugManager!
 
         if(!this.engine || !this.camera) {
             return

@@ -2,8 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { EconomicScenarioRunner, STANDARD_SCENARIOS } from "../economicScenarioRunner";
 import type { IndustryTickInput } from "@game/workers/IndustryTickInput";
 import type { IndustryTickResult } from "@game/workers/IndustryTickResult";
-import { Goods } from "@game/data/Goods";
-import { Population } from "@game/data/Population";
+import { Population } from "@/game/data/Population";
 
 const createMockPopulation = (): Population => ({
     farmer: { number: 500, wealth: 3000, qol: 45, expectedQol: 50, populationChange: 0, mortality: 0, salary: 200, birthRate: 0, wealthLevel: 1 },
@@ -86,7 +85,7 @@ describe("EconomicScenarioRunner", () => {
     beforeEach(() => {
         mockSimulateTick = vi.fn((input: IndustryTickInput) => createMockResult(input, 1)) as (input: IndustryTickInput) => IndustryTickResult | null;
         mockCreateInitialState = vi.fn((config: Record<string, any>) => createMockInput(config)) as (config: Record<string, any>) => IndustryTickInput;
-        
+
         runner = new EconomicScenarioRunner(mockSimulateTick, mockCreateInitialState);
     });
 
@@ -129,7 +128,7 @@ describe("EconomicScenarioRunner", () => {
     describe("Failure detection", () => {
         it("detects null result from simulateTick", () => {
             (mockSimulateTick as any).mockReturnValueOnce(null);
-            
+
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 10 };
             const result = runner.runScenario(config);
 
@@ -139,14 +138,14 @@ describe("EconomicScenarioRunner", () => {
 
         it("detects negative sector money", () => {
             // Create a fresh runner with a mock that returns negative money on first call
-            const negativeMoneyResult = createMockResult(createMockInput({ 
+            const negativeMoneyResult = createMockResult(createMockInput({
                 money: { powerPlant: -100, farm: 1_000_000, waterTreatment: 1_000_000 } as any
             }), 1, { preserveNegativeMoney: true });
             const negativeMock = vi.fn()
                 .mockReturnValueOnce(negativeMoneyResult)
                 .mockReturnValue(null) as (input: IndustryTickInput) => IndustryTickResult | null;
             const negativeRunner = new EconomicScenarioRunner(negativeMock, mockCreateInitialState);
-            
+
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 10 };
             const result = negativeRunner.runScenario(config);
 
@@ -155,7 +154,7 @@ describe("EconomicScenarioRunner", () => {
         });
 
         it("detects negative treasury", () => {
-            const negativeTreasuryResult = createMockResult(createMockInput({ 
+            const negativeTreasuryResult = createMockResult(createMockInput({
                 colonyTreasury: -1000
             }), 1);
             const negativeMock = vi.fn()
@@ -173,15 +172,15 @@ describe("EconomicScenarioRunner", () => {
         it("detects negative population", () => {
             const negativePop = createMockPopulation();
             negativePop.worker.number = -10;
-            
-            const negativePopResult = createMockResult(createMockInput({ 
+
+            const negativePopResult = createMockResult(createMockInput({
                 population: negativePop
             }), 1);
             const negativeMock = vi.fn()
                 .mockReturnValueOnce(negativePopResult)
                 .mockReturnValue(null) as (input: IndustryTickInput) => IndustryTickResult | null;
             const negativeRunner = new EconomicScenarioRunner(negativeMock, mockCreateInitialState);
-            
+
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 10 };
             const result = negativeRunner.runScenario(config);
 
@@ -193,7 +192,7 @@ describe("EconomicScenarioRunner", () => {
     describe("Reproducibility", () => {
         it("produces consistent hash for same scenario", () => {
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 20, snapshotInterval: 10 };
-            
+
             const result1 = runner.runScenario(config);
             const result2 = runner.runScenario(config);
 
@@ -203,10 +202,10 @@ describe("EconomicScenarioRunner", () => {
         it("export produces valid JSON", () => {
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 10, snapshotInterval: 5 };
             const result = runner.runScenario(config);
-            
+
             const exported = runner.exportScenario(result);
             const parsed = JSON.parse(exported);
-            
+
             expect(parsed.config).toBeDefined();
             expect(parsed.reproducibilityHash).toBe(result.reproducibilityHash);
             expect(parsed.snapshots.length).toBe(result.snapshots.length);
@@ -217,10 +216,10 @@ describe("EconomicScenarioRunner", () => {
         it("can replay from a saved snapshot", () => {
             const config = { ...STANDARD_SCENARIOS.normal, tickCount: 20, snapshotInterval: 10 };
             const result = runner.runScenario(config);
-            
+
             const snapshot = result.snapshots[1];
             const replayed = runner.replayFromSnapshot(snapshot, 10);
-            
+
             expect(replayed.length).toBeGreaterThan(0);
         });
     });
@@ -240,7 +239,7 @@ describe("EconomicScenarioRunner", () => {
         });
 
         it("each scenario has required properties", () => {
-            for (const [key, scenario] of Object.entries(STANDARD_SCENARIOS)) {
+            for(const [, scenario] of Object.entries(STANDARD_SCENARIOS)) {
                 expect(scenario.name).toBeDefined();
                 expect(scenario.description).toBeDefined();
                 expect(scenario.seed).toBeDefined();

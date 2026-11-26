@@ -164,9 +164,9 @@ export class TechSystem extends SystemWithNodes<TechResearchNode> {
 
         this.engine?.dispatchEvent(new TechResearchedEvent({ techId, entityId: entity.id }));
 
-        // Apply unlock effects immediately
-        for(const _unlock of tech.unlocks || []) {
-            // Could dispatch unlock events here
-        }
+        // Apply unlock effects immediately (no-op for now)
+        // for(const _ of tech.unlocks || []) {
+        //     // Could dispatch unlock events here
+        // }
     }
 }

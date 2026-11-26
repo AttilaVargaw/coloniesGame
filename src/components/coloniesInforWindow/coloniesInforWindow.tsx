@@ -6,7 +6,7 @@ import { InfoComponent } from "@engine/components/infoComponent";
 import { PatronGoodInfo } from "./patronGoodInfo";
 import { useRef, useState, useCallback } from "react";
 import { useGameEvent } from "@/hooks/useGameEvent";
-import { SelectionChangedEvent, IndustryUpdatedEvent } from "@/engine/lib/events";
+import { IndustryUpdatedEvent, SelectionChangedEvent } from "@/engine/lib/events";
 import { useSelectionChanged } from "@/hooks/useSelectionChanged";
 import { DialogInner } from "./DialogInner";
 import { GameDialogTabs } from "./DialogTabs";

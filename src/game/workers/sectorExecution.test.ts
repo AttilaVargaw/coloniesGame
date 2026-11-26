@@ -196,13 +196,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 10000 })
-        const inputSectorGoods = { powerPlant: makeGoods({ oil: 500 }) } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -234,13 +234,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { oilRig: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -262,13 +262,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 1000 })
-        const inputSectorGoods = { factory: makeGoods({ oil: 100 }) } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -295,13 +295,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { stoppedPlant: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -326,13 +326,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation({ ...populationWorker(0) })
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -350,13 +350,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 0 }) // zero available
-        const inputSectorGoods = { factory: makeGoods({ oil: 0 }) } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -375,13 +375,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -398,13 +398,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -423,13 +423,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -448,13 +448,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 1000 })
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -476,16 +476,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = {
-            sector1: makeGoods(),
-            sector2: makeGoods(),
-        } as any
+        
 
         const result = executeSectors(
             [bid1, bid2],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -510,16 +507,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 10000, paper: 1000 })
-        const inputSectorGoods = {
-            sector1: makeGoods(),
-            sector2: makeGoods(),
-        } as any
+        
 
         const result = executeSectors(
             [bid1, bid2],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -542,16 +536,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = {
-            sector1: makeGoods(),
-            sector2: makeGoods(),
-        } as any
+        
 
         const result = executeSectors(
             [bid1, bid2],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -569,13 +560,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods()
-        const inputSectorGoods = { factory: makeGoods() } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )
@@ -597,13 +588,13 @@ describe("executeSectors", () => {
 
         const population = makePopulation()
         const colonyGoods = makeGoods({ oil: 10000 })
-        const inputSectorGoods = { powerPlant: makeGoods({ oil: 500 }) } as any
+        
 
         const result = executeSectors(
             [bid],
             population,
             colonyGoods,
-            // inputSectorGoods,
+            
             basePrices as any,
             baseSalaries as any,
         )

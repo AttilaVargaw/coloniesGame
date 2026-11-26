@@ -43,7 +43,7 @@ export class SpinSystem extends SystemWithNodes<SpinNode> {
         const rotation = node.rotation
         const texture = entity.getComponent(TextureComponent)
 
-        rotation.angle += (rotation.speed * ((dt ?? 0) / 1000)) 
+        rotation.angle += (rotation.speed * ((dt ?? 0) / 1000))
         rotation.angle %= Math.PI * 2
 
         if(texture) {

@@ -91,9 +91,7 @@ export class EntityRegistry {
 
     private disposeEntityComponents(entity: Entity): void {
         for(const component of entity.components.values()) {
-            if(typeof (component as { dispose?: () => void }).dispose === "function") {
-                (component as { dispose: () => void }).dispose()
-            }
+            component.dispose?.()
         }
     }
 

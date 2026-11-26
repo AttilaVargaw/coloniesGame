@@ -6,7 +6,7 @@ export function getTextureWorkerPool(): TextureWorkerPool {
     if(!textureWorkerPool) {
         textureWorkerPool = new TextureWorkerPool({
             workerCount: Math.min(navigator.hardwareConcurrency || 4, 8),
-            onResult: () => { },
+            onResult: () => { /* no-op: result handled by cache */ },
             onError: (message) => console.error("Texture worker error:", message),
         })
         textureWorkerPool.start()

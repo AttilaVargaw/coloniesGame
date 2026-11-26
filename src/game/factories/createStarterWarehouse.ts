@@ -43,7 +43,7 @@ export function createStarterWarehouse(population: number) {
         machinery: population / 40_000,
         medicine: population / 8_000,
         oil: population / 80_000,
-        tylium: population * 0,
+        tylium: population * 0,
         fissionMaterial: population * 0,
         environmentFactor: population / 2_000,
         metals: population / 20_000,

@@ -96,8 +96,8 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
         let lightDir = [0.5, 1.0, 0.5]
         if(starEntity) {
             const starPos = getAbsolute(starEntity, this.engine!)
-            const cam = camera.cameraPosition
-            const dir = vec3.normalize(vec3.create(), vec3.sub(vec3.create(), starPos, cam))
+            const camPos = camera.cameraPosition
+            const dir = vec3.normalize(vec3.create(), vec3.sub(vec3.create(), starPos, camPos))
             const viewDir = vec3.transformMat4(vec3.create(), dir, view)
             lightDir = [viewDir[0], viewDir[1], viewDir[2]]
         }
