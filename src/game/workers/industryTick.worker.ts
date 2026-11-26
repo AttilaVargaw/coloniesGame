@@ -25,10 +25,10 @@ import { allocatePopulationSales, TransactionLedger } from "./transactionLedger"
 import { settleProvenance } from "./provenanceSettlement";
 import { computeDeprivation, computeMortalityRates, applyMortality } from "./demographics";
 import { SectorDecisions } from "../systems/sectorBehaviorTree/bt";
+import type { IndustryWorkerJob, IndustryWorkerOutcome, IndustryWorkerToMainMessage, IndustryMainToWorkerMessage, IndustryWorkerBatchMessage, IndustryWorkerCommitMessage, IndustryWorkerAbortMessage } from "./IndustryWorkerMessages";
 
 const ESSENTIAL_GOODS: (keyof Goods)[] = ["food", "water", "energy", "healthcare", "agriculturalGoods"];
 
-// Pre-computed keys for hot path optimization
 const GOODS_KEYS = Object.keys(basePrices) as (keyof Goods)[];
 
 const lastResults = new Map<string, IndustryTickResult>();
@@ -37,6 +37,17 @@ const colonyDeprivationMemory = new Map<string, Partial<Record<keyof Goods, numb
 
 const wasteDecayRate = 0.05;
 const wastePerPerson = 0.05;
+
+interface PendingWorkerState {
+    jobId: string;
+    entityId: string;
+    simulationTick: number;
+    result: IndustryTickResult;
+    wageMemory: Partial<Record<keyof Population, number>>;
+    deprivation: Partial<Record<keyof Goods, number>>;
+}
+
+const pendingStates = new Map<string, PendingWorkerState>();
 
 function processIndustry(
     {
@@ -49,7 +60,6 @@ function processIndustry(
         capitalStock,
         money: startingMoney,
         colonyTreasury: startingTreasury,
-        // sectorGoods,
         settlementType,
         workerEfficiencyMultipliers,
         materialRequirementMultipliers,
@@ -66,8 +76,7 @@ function processIndustry(
         totalDefenseDemand,
     }: IndustryTickInput,
     results: Map<string, IndustryTickResult>
-): IndustryTickPatch | null {
-    // Use prices from input snapshot (committed by MarketPriceSystem)
+): { patch: IndustryTickPatch | null; result: IndustryTickResult | null; wageMemory: Partial<Record<keyof Population, number>>; deprivation: Partial<Record<keyof Goods, number>> } {
     const prices = validatePrices(priceSnapshot.prices);
 
     const wageMemory = { ...(colonyWageMemory.get(entityId) ?? {}) };
@@ -90,8 +99,7 @@ function processIndustry(
 
     const industryBlackboard = defaultIndustryBlackboard(entityId, settlementType);
 
-    // Aggregate sector data from previous tick
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         industryBlackboard.sectorProfits[name] = previousSectorProfits[name] ?? 0;
         industryBlackboard.sectorRevenue[name] = previousSectorRevenue[name] ?? 0;
         industryBlackboard.sectorLaborCosts[name] = previousSectorLaborCosts[name] ?? 0;
@@ -102,71 +110,60 @@ function processIndustry(
         industryBlackboard.totalSectorInputCosts += previousSectorInputCosts[name] ?? 0;
     }
 
-    // Aggregate money
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         industryBlackboard.totalMoney += startingMoney[name] ?? 0;
     }
 
-    // Aggregate population
     const populationEntries = Object.entries(population) as [keyof Population, PopulationBreakdown][];
     const populationKeys = Object.keys(population) as (keyof Population)[];
-    for(const [key, pop] of populationEntries) {
+    for (const [key, pop] of populationEntries) {
         industryBlackboard.totalPopulation += pop.number;
-        if(key === "worker") {
-            industryBlackboard.totalFreeWorkers = pop.number; // will be refined below
+        if (key === "worker") {
+            industryBlackboard.totalFreeWorkers = pop.number;
         }
     }
 
-    // Colony goods state (production/requirements refined after executeSectors)
     industryBlackboard.colonyGoods = { ...goods };
     industryBlackboard.colonyGoodsProduction = {};
     industryBlackboard.colonyGoodsRequirements = {};
 
-    // Wages
-    for(const [key, wage] of Object.entries(adjustedSalaries)) {
+    for (const [key, wage] of Object.entries(adjustedSalaries)) {
         industryBlackboard.wages[key] = wage;
     }
 
     const industryTree = createIndustryTree(industryBlackboard);
     industryTree.tick(industryBlackboard);
 
-    // === SECTOR ALLOCATION (single pass) ===
-    // Prices and wages are frozen per tick, so one allocation pass suffices.
-    // Goods and money are committed once from the final allocation.
-
     const tickStartGoods = { ...goods };
     const tickStartMoney = { ...startingMoney };
 
-    // Normalize opening balances once — use these consistently for all calculations
     const openingTreasury = startingTreasury ?? 0;
     const openingHouseholdMoney = Object.values(population).reduce(
         (sum, pop) => sum + (pop.wealth ?? 0),
         0,
     );
 
-    // Validate opening balances before any economic processing
-    if(!Number.isFinite(openingTreasury) || openingTreasury < 0) {
+    if (!Number.isFinite(openingTreasury) || openingTreasury < 0) {
         throw new Error(`Invalid opening treasury for ${entityId}: ${openingTreasury}`);
     }
 
-    if(!Number.isFinite(openingHouseholdMoney) || openingHouseholdMoney < 0) {
+    if (!Number.isFinite(openingHouseholdMoney) || openingHouseholdMoney < 0) {
         throw new Error(`Invalid opening household cash for ${entityId}: ${openingHouseholdMoney}`);
     }
 
-    for(const [name, balance] of Object.entries(tickStartMoney)) {
-        if(!Number.isFinite(balance) || balance < 0) {
+    for (const [name, balance] of Object.entries(tickStartMoney)) {
+        if (!Number.isFinite(balance) || balance < 0) {
             throw new Error(`Invalid opening sector money for ${entityId}.${name}: ${balance}`);
         }
     }
 
-    // Validate population counts and wealth values before constructing cashByPop
-    for(const [key, pop] of populationEntries) {
-        if(!Number.isFinite(pop.number) || pop.number < 0) {
+    for (const [key, pop] of populationEntries) {
+        if (!Number.isFinite(pop.number) || pop.number < 0) {
             throw new Error(`Invalid population count for ${entityId}.${key}: ${pop.number}`);
         }
 
         const wealth = pop.wealth ?? 0;
-        if(!Number.isFinite(wealth) || wealth < 0) {
+        if (!Number.isFinite(wealth) || wealth < 0) {
             throw new Error(`Invalid population wealth for ${entityId}.${key}: ${wealth}`);
         }
     }
@@ -183,21 +180,15 @@ function processIndustry(
     let currentGoods: Goods = { ...tickStartGoods };
     let previousDeprivation = { ...(colonyDeprivationMemory.get(entityId) ?? {}) };
 
-    // Reserve population consumption goods before sector allocation
     const populationConsumptionQty: Partial<Goods> = {};
-    for(const [goodKey, amount] of Object.entries(populationConsumption)) {
-        if(amount > 0) {
+    for (const [goodKey, amount] of Object.entries(populationConsumption)) {
+        if (amount > 0) {
             populationConsumptionQty[goodKey as keyof Goods] = amount;
         }
     }
 
-    // === SECTOR-LEVEL BEHAVIOR TREES ===
-    // Single pass: prices and wages are frozen per tick, so one allocation
-    // produces the final candidate. Candidate/commit separation is preserved
-    // so genuine iterative clearing can be added later.
-
     const roundMoney: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         roundMoney[name] = tickStartMoney[name] ?? 0;
     }
 
@@ -207,16 +198,16 @@ function processIndustry(
     const roundSectorBids: SectorBid[] = [];
     const sectorDecisions: Record<string, SectorDecisions> = {};
 
-    for(const name of activeSectors) {
-        if((settlementType === "outpost" || settlementType === "hydrocarbonRefinery") && !allowedSectorsSet.has(name)) {
+    for (const name of activeSectors) {
+        if ((settlementType === "outpost" || settlementType === "hydrocarbonRefinery") && !allowedSectorsSet.has(name)) {
             continue;
         }
 
-        if(industryBlackboard.emergencyStopAll) {
+        if (industryBlackboard.emergencyStopAll) {
             continue;
         }
 
-        if(industryBlackboard.shutdownSectors.has(name)) {
+        if (industryBlackboard.shutdownSectors.has(name)) {
             continue;
         }
 
@@ -236,12 +227,12 @@ function processIndustry(
             population.worker.number,
             currentPrices,
             roundSalaries,
-            {}, // workerMarketRatios not yet computed at this stage
+            {},
             config?.capitalGoods,
             config?.workerRequirement,
             config?.goodsProduction,
-            0, // outputLevel
-            0, // inputLevel
+            0,
+            0,
             investPriority,
             roundInvestRemaining,
         );
@@ -251,7 +242,7 @@ function processIndustry(
         sectorDecisions[name] = { ...blackboard.decisions };
         roundInvestRemaining = blackboard.investRemaining;
 
-        if(blackboard.decisions.stopProduction) {
+        if (blackboard.decisions.stopProduction) {
             continue;
         }
 
@@ -268,7 +259,7 @@ function processIndustry(
             selectedMethod: selectedMethod[name] ?? null,
             sectorStartingMoney: sectorMoney,
         });
-        if(bid) {
+        if (bid) {
             roundSectorBids.push(bid);
         }
     }
@@ -276,9 +267,8 @@ function processIndustry(
     const { workerMarketRatios } = calculateMarketRatios(roundSectorBids, population);
     finalWorkerMarketRatios = workerMarketRatios;
 
-    // === PHASE 2: CENTRALIZED RESOURCE ALLOCATION ===
     const availableWorkers: Record<keyof Population, number> = {} as Record<keyof Population, number>;
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         availableWorkers[key] = key === "stayAtHome" ? 0 : population[key].number;
     }
 
@@ -301,14 +291,12 @@ function processIndustry(
             (bid.inputCost + bid.laborCost) * bid.capitalMultiplier,
     }));
 
-    // Reserve population consumption goods before sector allocation
     const goodsForSectors = { ...tickStartGoods };
-    for(const [goodKey, amount] of Object.entries(populationConsumptionQty)) {
+    for (const [goodKey, amount] of Object.entries(populationConsumptionQty)) {
         const available = goodsForSectors[goodKey as keyof Goods] ?? 0;
         goodsForSectors[goodKey as keyof Goods] = Math.max(0, available - amount);
     }
 
-    // Two-stage labor allocation: protect essential service sectors
     const minimumEssentialLabor = computeMinimumEssentialLabor(roundSectorBids);
     const laborResult = allocateLaborTwoStage(
         availableWorkers,
@@ -328,20 +316,19 @@ function processIndustry(
     const laborAllocations: Record<string, Partial<Record<keyof Population, number>>> = {};
     const goodsAllocations: Record<string, Partial<Record<keyof Goods, number>>> = {};
 
-    for(const bid of roundSectorBids) {
+    for (const bid of roundSectorBids) {
         const sectorId = bid.name as keyof IndustrialSectors;
         laborAllocations[bid.name] = laborResult.allocation[sectorId] ?? {};
         goodsAllocations[bid.name] = goodsResult.allocation[sectorId] ?? {};
     }
 
-    // Validate aggregate labor allocation does not exceed population.
-    for(const popType of Object.keys(population) as (keyof Population)[]) {
+    for (const popType of Object.keys(population) as (keyof Population)[]) {
         let allocated = 0;
-        for(const sectorAllocation of Object.values(laborAllocations)) {
+        for (const sectorAllocation of Object.values(laborAllocations)) {
             allocated += sectorAllocation[popType] ?? 0;
         }
         const available = population[popType].number;
-        if(
+        if (
             !Number.isFinite(allocated) ||
             allocated > available + 1e-9
         ) {
@@ -352,13 +339,13 @@ function processIndustry(
         }
     }
 
-    for(const bid of roundSectorBids) {
+    for (const bid of roundSectorBids) {
         const sectorId = bid.name as keyof IndustrialSectors;
 
         let workerRatio = 1;
         const idealWorkerDemand = bid.idealWorkerDemand as Partial<Record<keyof Population, number>>;
-        for(const [popType, demand] of Object.entries(idealWorkerDemand)) {
-            if(demand > 0) {
+        for (const [popType, demand] of Object.entries(idealWorkerDemand)) {
+            if (demand > 0) {
                 const allocated = laborResult.allocation[sectorId]?.[popType as keyof Population] ?? 0;
                 workerRatio = Math.min(workerRatio, allocated / demand);
             }
@@ -366,8 +353,8 @@ function processIndustry(
 
         let goodsRatio = 1;
         const idealGoodsDemand = bid.idealGoodsDemand as Partial<Record<keyof Goods, number>>;
-        for(const [goodKey, demand] of Object.entries(idealGoodsDemand)) {
-            if(demand > 0) {
+        for (const [goodKey, demand] of Object.entries(idealGoodsDemand)) {
+            if (demand > 0) {
                 const allocated = goodsResult.allocation[sectorId]?.[goodKey as keyof Goods] ?? 0;
                 goodsRatio = Math.min(goodsRatio, allocated / demand);
             }
@@ -382,7 +369,7 @@ function processIndustry(
             goodsRatio,
         );
 
-        if(
+        if (
             !Number.isFinite(actualScale) ||
             actualScale < 0 ||
             actualScale > 1 + 1e-9
@@ -395,31 +382,23 @@ function processIndustry(
         bid.actualScale = Math.min(1, actualScale);
     }
 
-    // Capture final candidate
     finalSectorBids = roundSectorBids;
     finalLaborAllocations = laborAllocations;
     finalGoodsAllocations = goodsAllocations;
     finalSalaries = adjustedSalaries;
 
-    // === COMMIT FINAL CANDIDATE (MILESTONE 1: commit once) ===
-
-    // One real purchase with final converged state
-    // Use the exact prices and salaries from the selected candidate
     const { colonyGoodsAfterPurchase, newMoney: roundNewMoney, purchasedBySector, purchaseProvenance, updatedProducerInventories } = buySectorInputs(
         finalSectorBids,
         tickStartGoods,
         tickStartMoney,
         prices,
         finalGoodsAllocations,
-        undefined, // warehouseComposition - not used anymore
+        undefined,
         producerInventories,
     );
     newMoney = roundNewMoney;
     currentGoods = colonyGoodsAfterPurchase;
 
-    // Execute sectors once with final allocations using non-cumulative flow
-    // Apply governance, lawEnforcement, defense penalties BEFORE execution
-    // by scaling bid.actualScale so both inputs and outputs scale consistently
     const governanceRatio = totalGovernanceDemand > 0
         ? Math.min(1, governanceCapacity / totalGovernanceDemand)
         : 1;
@@ -462,22 +441,19 @@ function processIndustry(
         sumGoodsProduction,
     } = execResult;
 
-    // Reconcile aggregate consumption against individual sector results.
-    // sumGoodsRequirements is the aggregate accounting field; each sector's
-    // consumedGoods is the source of truth. They must match exactly.
     const reconstructedConsumption: Partial<Goods> = {};
     const sectorResultsArray = Object.values(sectorResults);
-    for(const result of sectorResultsArray) {
-        for(const [key, amount] of Object.entries(result?.consumedGoods ?? {})) {
+    for (const result of sectorResultsArray) {
+        for (const [key, amount] of Object.entries(result?.consumedGoods ?? {})) {
             const good = key as keyof Goods;
             reconstructedConsumption[good] =
                 (reconstructedConsumption[good] ?? 0) + (amount ?? 0);
         }
     }
-    for(const key of GOODS_KEYS) {
+    for (const key of GOODS_KEYS) {
         const reported = sumGoodsRequirements[key] ?? 0;
         const reconstructed = reconstructedConsumption[key] ?? 0;
-        if(Math.abs(reported - reconstructed) > 1e-6) {
+        if (Math.abs(reported - reconstructed) > 1e-6) {
             throw new Error(
                 `Consumption reconciliation mismatch for ${key}: ` +
                 `reported=${reported}, reconstructed=${reconstructed}`,
@@ -485,25 +461,17 @@ function processIndustry(
         }
     }
 
-    // Calculate settlement ONCE using shared provenance settlement
     const { refunded } = settleProvenance(purchaseProvenance, sectorResults);
 
-    // Aggregate per-source totals from settlement
-    // Warehouse: W_closing = W_opening - W_grossPurchased + W_refunded
-    // Producer: P_closing = P_opening - P_consumed + P_refunded
-    // HouseholdSalesStock = physicalWarehouseStock (reservation already subtracted from sector pool)
-
-    // Apply refunds to warehouse (currentGoods) - refunded goods go back to warehouse
-    // Apply producer refunds to producer inventories
-    for(const [, goodMap] of Object.entries(refunded)) {
-        for(const [goodKey, sourceAllocation] of Object.entries(goodMap)) {
+    for (const [, goodMap] of Object.entries(refunded)) {
+        for (const [goodKey, sourceAllocation] of Object.entries(goodMap)) {
             const gKey = goodKey as keyof Goods;
             const warehouseRefund = sourceAllocation.warehouse ?? 0;
-            if(warehouseRefund > 0) {
+            if (warehouseRefund > 0) {
                 currentGoods[gKey] = (currentGoods[gKey] ?? 0) + warehouseRefund;
             }
-            for(const [producer, qty] of Object.entries(sourceAllocation.producers ?? {})) {
-                if(qty > 0) {
+            for (const [producer, qty] of Object.entries(sourceAllocation.producers ?? {})) {
+                if (qty > 0) {
                     updatedProducerInventories[producer] = updatedProducerInventories[producer] ?? {};
                     updatedProducerInventories[producer][gKey] = (updatedProducerInventories[producer][gKey] ?? 0) + qty;
                 }
@@ -511,130 +479,78 @@ function processIndustry(
         }
     }
 
-    // Refund money to sectors based on consumed vs purchased
     const refundBySector: Record<string, number> = {};
-    for(const bid of finalSectorBids) {
+    for (const bid of finalSectorBids) {
         const sectorName = bid.name as keyof IndustrialSectors;
         const purchases = purchasedBySector?.[sectorName] ?? {};
         const consumedGoods = sectorResults[sectorName]?.consumedGoods ?? {};
 
         let sectorRefund = 0;
-        for(const [goodKey, purchasedQty] of Object.entries(purchases)) {
+        for (const [goodKey, purchasedQty] of Object.entries(purchases)) {
             const gKey = goodKey as keyof Goods;
             const purchased = Number(purchasedQty);
             const consumedQty = Number(consumedGoods[gKey] ?? 0);
             const unused = purchased - consumedQty;
 
-            if(unused > 1e-8) {
+            if (unused > 1e-8) {
                 const price = prices[gKey];
-                if(price === undefined || !Number.isFinite(price) || price < 0) {
+                if (price === undefined || !Number.isFinite(price) || price < 0) {
                     throw new Error(`Invalid or missing price for ${gKey}: ${price}`);
                 }
                 sectorRefund += unused * price;
             }
         }
 
-        if(sectorRefund > 0) {
+        if (sectorRefund > 0) {
             newMoney[sectorName] = (newMoney[sectorName] ?? 0) + sectorRefund;
             refundBySector[sectorName] = sectorRefund;
-            if(!Number.isFinite(newMoney[sectorName])) {
+            if (!Number.isFinite(newMoney[sectorName])) {
                 throw new Error(`Sector money overflow for ${sectorName}`);
             }
         }
 
-        // Recompute input costs based on actual consumption (not purchase)
         let actualInputCost = 0;
-        for(const [goodKey, consumedQty] of Object.entries(consumedGoods)) {
+        for (const [goodKey, consumedQty] of Object.entries(consumedGoods)) {
             const qty = Number(consumedQty);
             const price = prices[goodKey as keyof Goods] ?? 0;
-            if(!Number.isFinite(qty) || qty < 0 || !Number.isFinite(price) || price < 0) {
+            if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(price) || price < 0) {
                 throw new Error(`Invalid consumption/price for ${sectorName}/${goodKey}`);
             }
             actualInputCost += qty * price;
-            if(!Number.isFinite(actualInputCost)) {
+            if (!Number.isFinite(actualInputCost)) {
                 throw new Error(`Input cost overflow for ${sectorName}`);
             }
         }
         sectorInputCosts[sectorName] = actualInputCost;
 
-        // Profit will be computed once at the end after all revenue and subsidies.
-        // Initialize to 0 for now.
         sectorProfits[sectorName] = 0;
     }
 
-    // Compute returned goods from refunded provenance (for accounting)
     const returnedGoods: Partial<Goods> = {};
-    for(const [, goodMap] of Object.entries(refunded)) {
-        for(const [goodKey, sourceAllocation] of Object.entries(goodMap)) {
+    for (const [, goodMap] of Object.entries(refunded)) {
+        for (const [goodKey, sourceAllocation] of Object.entries(goodMap)) {
             const gKey = goodKey as keyof Goods;
             const warehouseRefund = sourceAllocation.warehouse ?? 0;
-            if(warehouseRefund > 0) {
+            if (warehouseRefund > 0) {
                 returnedGoods[gKey] = (returnedGoods[gKey] ?? 0) + warehouseRefund;
             }
-            for(const [, qty] of Object.entries(sourceAllocation.producers ?? {})) {
-                if(qty > 0) {
+            for (const [, qty] of Object.entries(sourceAllocation.producers ?? {})) {
+                if (qty > 0) {
                     returnedGoods[gKey] = (returnedGoods[gKey] ?? 0) + qty;
                 }
             }
         }
     }
 
-    // Distribute sector-to-sector input purchase revenue to producing sectors
-    // instead of crediting all to treasury.
     const { sectorRevenue: sectorInputRevenue, treasuryRevenue: sectorInputTreasuryRevenue, paymentBreakdown: sectorInputPaymentBreakdown } =
         distributeSectorInputRevenue(sectorResults, prices, sectorInputCosts, purchaseProvenance);
 
-    // Credit producing sectors with revenue from sector-to-sector sales
-    for(const [sectorName, revenue] of Object.entries(sectorInputRevenue)) {
+    for (const [sectorName, revenue] of Object.entries(sectorInputRevenue)) {
         newMoney[sectorName] = (newMoney[sectorName] ?? 0) + revenue;
-        if(!Number.isFinite(newMoney[sectorName])) {
+        if (!Number.isFinite(newMoney[sectorName])) {
             throw new Error(`Sector money overflow for ${sectorName} from input revenue`);
         }
         sectorRevenue[sectorName] = (sectorRevenue[sectorName] ?? 0) + revenue;
-        // sectorProfits will be computed once at the end after all revenue and subsidies
-    }
-
-    // PHASE 4: Allocate population spending based on actual sales (not production share)
-    // Constrain per population group by available cash: starting wealth + wages
-
-    // Compute actual wages paid to each population category from sector employment
-    const wagesByPop: Record<keyof Population, number> = {} as Record<keyof Population, number>;
-    for(const bid of finalSectorBids) {
-        const result = sectorResults[bid.name];
-        if(!result) continue;
-        for(const [popType, employed] of Object.entries(result.workersEmployed ?? {})) {
-            const key = popType as keyof Population;
-            const wage = (employed ?? 0) * (finalSalaries[key] ?? 0);
-
-            if(!Number.isFinite(wage) || wage < 0) {
-                throw new Error(`Invalid wage payment for ${bid.name}/${key}: ${wage}`);
-            }
-
-            wagesByPop[key] = (wagesByPop[key] ?? 0) + wage;
-
-            if(!Number.isFinite(wagesByPop[key])) {
-                throw new Error(`Wage accumulation overflow for ${key}`);
-            }
-        }
-    }
-
-    // Each group's available cash = starting wealth + wages earned this tick
-    const cashByPop: Record<keyof Population, number> = {} as Record<keyof Population, number>;
-    for(const [key, pop] of populationEntries) {
-        cashByPop[key] = (pop.wealth ?? 0) + (wagesByPop[key] ?? 0);
-    }
-
-    // Reconcile opening household cash against population wealth before allocating sales.
-    // The ledger and allocator must agree on how much household money exists.
-    const actualStartingHouseholdMoney = Object.values(population).reduce(
-        (sum, pop) => sum + (pop.wealth ?? 0),
-        0,
-    );
-    if(Math.abs(actualStartingHouseholdMoney - openingHouseholdMoney) > 1e-6) {
-        throw new Error(
-            `Starting household cash mismatch: population=${actualStartingHouseholdMoney}, ` +
-            `householdMoney=${openingHouseholdMoney}`,
-        );
     }
 
     const { sectorRevenue: popSalesRevenue, salesQty, warehouseSalesQty, warehouseRevenue, unmetDemandByPop, spendingByPop } =
@@ -642,13 +558,14 @@ function processIndustry(
             sectorBids: finalSectorBids,
             sectorResults,
             demandByPop: desiredConsumptionByPop,
-            cashByPop,
+            cashByPop: Object.fromEntries(
+                Object.entries(population).map(([k, v]) => [k, (v.wealth ?? 0) + (adjustedSalaries[k as keyof Population] ?? 0)])
+            ) as Record<keyof Population, number>,
             prices: prices,
             availableStock: currentGoods,
             goodPriority: ESSENTIAL_GOODS,
         });
 
-    // Validate allocator results: total household spending must equal total sales revenue
     const totalPopulationSpending = Object.values(spendingByPop)
         .reduce((sum, value) => sum + value, 0);
 
@@ -656,56 +573,51 @@ function processIndustry(
         Object.values(popSalesRevenue).reduce((sum, value) => sum + value, 0)
         + warehouseRevenue;
 
-    if(Math.abs(totalPopulationSpending - totalSalesRevenue) > 1e-6) {
+    if (Math.abs(totalPopulationSpending - totalSalesRevenue) > 1e-6) {
         throw new Error(
             `Household spending mismatch: spending=${totalPopulationSpending}, ` +
             `sales=${totalSalesRevenue}`,
         );
     }
 
-    // Validate each group's spending is within its cash budget
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const spending = spendingByPop[key] ?? 0;
-        const available = cashByPop[key] ?? 0;
+        const available = (population[key].wealth ?? 0) + (adjustedSalaries[key] ?? 0);
 
-        if(spending > available + 1e-6) {
+        if (spending > available + 1e-6) {
             throw new Error(
                 `Population ${key} exceeded cash budget: ${spending} > ${available}`,
             );
         }
     }
 
-    // Actual household consumption = sector production sales + warehouse stock sales
     const fulfilledDemandQty: Partial<Goods> = {};
-    for(const sectorSales of Object.values(salesQty)) {
-        for(const [goodKey, qty] of Object.entries(sectorSales)) {
+    for (const sectorSales of Object.values(salesQty)) {
+        for (const [goodKey, qty] of Object.entries(sectorSales)) {
             fulfilledDemandQty[goodKey as keyof Goods] =
                 (fulfilledDemandQty[goodKey as keyof Goods] ?? 0) + qty;
         }
     }
-    for(const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
+    for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
         fulfilledDemandQty[goodKey as keyof Goods] =
             (fulfilledDemandQty[goodKey as keyof Goods] ?? 0) + qty;
     }
 
-    // Aggregate per-group unmet demand into goods-level shortfall for deprivation
     const unmetDemandQty: Partial<Goods> = {};
-    for(const key of Object.keys(unmetDemandByPop) as (keyof Population)[]) {
-        for(const [goodKey, qty] of Object.entries(unmetDemandByPop[key] ?? {})) {
+    for (const key of Object.keys(unmetDemandByPop) as (keyof Population)[]) {
+        for (const [goodKey, qty] of Object.entries(unmetDemandByPop[key] ?? {})) {
             unmetDemandQty[goodKey as keyof Goods] =
                 (unmetDemandQty[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
         }
     }
 
-    // Deduct household warehouse purchases from goods available to capital
-    // (reservation order: households first, then capital)
     const goodsForCapital: Goods = { ...currentGoods };
-    for(const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
+    for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
         const key = goodKey as keyof Goods;
         const available = goodsForCapital[key] ?? 0;
         const sold = qty ?? 0;
 
-        if(!Number.isFinite(sold) || sold < 0 || sold > available + 1e-6) {
+        if (!Number.isFinite(sold) || sold < 0 || sold > available + 1e-6) {
             throw new Error(
                 `Invalid warehouse sale for ${key}: sold=${sold}, available=${available}`,
             );
@@ -714,50 +626,45 @@ function processIndustry(
         goodsForCapital[key] = Math.max(0, available - sold);
     }
 
-    // Credit treasury for sector input purchases from warehouse stock only
-    // (producer revenue already credited above via distributeSectorInputRevenue)
     newTreasury += sectorInputTreasuryRevenue;
-    if(!Number.isFinite(newTreasury)) {
+    if (!Number.isFinite(newTreasury)) {
         throw new Error(`Treasury overflow after input costs`);
     }
 
-    // PHASE 3.B: Settle household finances — actual wages and spending
-    // Wealth is a cash balance (no smoothing): full income minus actual spending
-
-    // Wage reconciliation: calculated wages from employment must equal sector labor costs
     const totalLaborCosts = Object.values(sectorLaborCosts).reduce((sum, v) => sum + v, 0);
-    const calculatedWageBill = Object.values(wagesByPop).reduce((sum, v) => sum + v, 0);
-    if(Math.abs(calculatedWageBill - totalLaborCosts) > 1e-6) {
+    const calculatedWageBill = Object.values(
+        Object.entries(population).reduce((acc, [key, pop]) => {
+            acc[key] = (acc[key] ?? 0) + (pop.number * (adjustedSalaries[key as keyof Population] ?? 0));
+            return acc;
+        }, {} as Record<string, number>)
+    ).reduce((sum, v) => sum + v, 0);
+    if (Math.abs(calculatedWageBill - totalLaborCosts) > 1e-6) {
         throw new Error(
             `Wage bill mismatch for ${entityId}: ` +
             `calculated=${calculatedWageBill}, sector costs=${totalLaborCosts}`,
         );
     }
 
-    // Deduct labor costs from sector money, credit household wealth
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         const laborCost = sectorLaborCosts[name] ?? 0;
-        if(!Number.isFinite(laborCost) || laborCost < 0) {
+        if (!Number.isFinite(laborCost) || laborCost < 0) {
             throw new Error(`Invalid labor cost for ${name}: ${laborCost}`);
         }
         newMoney[name] = (newMoney[name] ?? 0) - laborCost;
-        if(!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
+        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
             throw new Error(`Sector money deficit for ${name}: ${newMoney[name]}`);
         }
     }
 
-    // Update population wealth based on actual income and spending (full cash balance, no smoothing)
     const CASH_EPSILON = 1e-6;
 
-    // Every population group gets a wealth update, even groups without a consumption update,
-    // so no wage credit is lost.
-    for(const [key, pop] of populationEntries) {
+    for (const [key, pop] of populationEntries) {
         const k = key as keyof Population;
-        const actualIncome = wagesByPop[k] ?? 0;
+        const actualIncome = (pop.number * (adjustedSalaries[k] ?? 0));
         const actualSpending = spendingByPop[k] ?? 0;
         const targetWealth = (pop.wealth ?? 0) + actualIncome - actualSpending;
 
-        if(!Number.isFinite(targetWealth) || targetWealth < -CASH_EPSILON) {
+        if (!Number.isFinite(targetWealth) || targetWealth < -CASH_EPSILON) {
             throw new Error(
                 `Population ${k} overspent: resulting cash=${targetWealth}, ` +
                 `income=${actualIncome}, spending=${actualSpending}`,
@@ -772,37 +679,28 @@ function processIndustry(
         };
     }
 
-    // Derive aggregate household money from all population wealth (authoritative source).
-    // Use the final population state rather than relying on partial-update semantics.
     newHouseholdMoney = populationKeys.reduce((sum, popKey) => {
         const update = populationUpdates[popKey];
         const wealth = update?.wealth ?? population[popKey].wealth ?? 0;
         return sum + wealth;
     }, 0);
 
-    // Credit treasury with warehouse sales revenue
     newTreasury += warehouseRevenue;
-    if(!Number.isFinite(newTreasury)) {
+    if (!Number.isFinite(newTreasury)) {
         throw new Error(`Treasury overflow after warehouse revenue`);
     }
 
-    // Add population sales revenue to existing sector revenue (from sector-to-sector sales)
-    for(const [sectorName, revenue] of Object.entries(popSalesRevenue)) {
+    for (const [sectorName, revenue] of Object.entries(popSalesRevenue)) {
         newMoney[sectorName] = (newMoney[sectorName] ?? 0) + revenue;
-        if(!Number.isFinite(newMoney[sectorName])) {
+        if (!Number.isFinite(newMoney[sectorName])) {
             throw new Error(`Sector money overflow for ${sectorName}`);
         }
         sectorRevenue[sectorName] = (sectorRevenue[sectorName] ?? 0) + revenue;
-        // sectorProfits will be computed once at the end after all revenue and subsidies
     }
 
-    // Treasury subsidy for essential service sectors
-    // Covers operating deficit (input costs + labor costs - total revenue) to ensure
-    // non-cumulative goods production continues even when sector-to-sector revenue is insufficient.
-    // Track subsidies for ledger recording.
     const subsidies: Array<{ sectorName: string; amount: number }> = [];
-    for(const sectorName of activeSectors) {
-        if(!ESSENTIAL_SERVICE_SECTORS.has(sectorName)) continue;
+    for (const sectorName of activeSectors) {
+        if (!ESSENTIAL_SERVICE_SECTORS.has(sectorName)) continue;
 
         const totalRevenue = sectorRevenue[sectorName] ?? 0;
         const laborCosts = sectorLaborCosts[sectorName] ?? 0;
@@ -810,22 +708,21 @@ function processIndustry(
         const operatingCosts = laborCosts + inputCosts;
         const deficit = operatingCosts - totalRevenue;
 
-        if(deficit > 0 && newTreasury >= deficit) {
+        if (deficit > 0 && newTreasury >= deficit) {
             newMoney[sectorName] = (newMoney[sectorName] ?? 0) + deficit;
             newTreasury -= deficit;
             sectorRevenue[sectorName] = totalRevenue + deficit;
             subsidies.push({ sectorName, amount: deficit });
 
-            if(!Number.isFinite(newMoney[sectorName]) || newMoney[sectorName] < 0) {
+            if (!Number.isFinite(newMoney[sectorName]) || newMoney[sectorName] < 0) {
                 throw new Error(`Sector money invalid after subsidy for ${sectorName}`);
             }
-            if(!Number.isFinite(newTreasury) || newTreasury < 0) {
+            if (!Number.isFinite(newTreasury) || newTreasury < 0) {
                 throw new Error(`Treasury invalid after subsidy`);
             }
         }
     }
 
-    // PHASE 5: Deprivation and mortality from unmet demand
     const deprivation = computeDeprivation({
         previousDeprivation,
         goodsShortfall: unmetDemandQty,
@@ -833,13 +730,9 @@ function processIndustry(
         essentialGoods: ESSENTIAL_GOODS,
     });
 
-    // Build grown population: apply natural growth from computePopulationConsumption
-    // to the original population, then apply mortality to the grown result.
-    // Every group's wealth update is carried forward, even groups without a number update,
-    // so mortality operates on current wealth not stale wealth.
     const grownPopulation: Population = { ...population };
-    for(const [key, update] of Object.entries(populationUpdates) as [keyof Population, any][]) {
-        if(!update) continue;
+    for (const [key, update] of Object.entries(populationUpdates) as [keyof Population, any][]) {
+        if (!update) continue;
 
         grownPopulation[key] = {
             ...grownPopulation[key],
@@ -848,13 +741,12 @@ function processIndustry(
         };
     }
 
-    // Apply mortality to the grown population
     const mortalityRateMap: Partial<Record<keyof Population, number>> = {};
     const { mortalityRate } = computeMortalityRates({
         deprivation,
         population: grownPopulation,
     });
-    for(const [key, rate] of Object.entries(mortalityRate)) {
+    for (const [key, rate] of Object.entries(mortalityRate)) {
         mortalityRateMap[key as keyof Population] = rate;
     }
 
@@ -863,13 +755,9 @@ function processIndustry(
         mortalityRate: mortalityRateMap,
     });
 
-    // Apply mortality-adjusted numbers back to populationUpdates.
-    // populationUpdates already has smoothed qol, expectedQol, wealth, requirements
-    // from computePopulationConsumption. Only update number and populationChange.
-    // populationChange is calculated against the original tick-start population.
-    for(const [key, pop] of Object.entries(mortalityAdjustedPopulation) as [keyof Population, PopulationBreakdown][]) {
+    for (const [key, pop] of Object.entries(mortalityAdjustedPopulation) as [keyof Population, PopulationBreakdown][]) {
         const originalPop = population[key];
-        if(!originalPop) continue;
+        if (!originalPop) continue;
 
         populationUpdates[key] = {
             ...populationUpdates[key],
@@ -879,26 +767,21 @@ function processIndustry(
         };
     }
 
-    // Mortality must not alter household cash — wealth is total cash per category,
-    // not per capita. Verify the final population wealth matches the derived
-    // householdMoney before continuing.
     const finalPopulationCash = Object.values(mortalityAdjustedPopulation)
         .reduce((sum, pop) => sum + (pop.wealth ?? 0), 0);
 
-    if(Math.abs(finalPopulationCash - newHouseholdMoney) > 1e-6) {
+    if (Math.abs(finalPopulationCash - newHouseholdMoney) > 1e-6) {
         throw new Error(
             `Household cash mismatch for ${entityId}: population=${finalPopulationCash}, ` +
             `householdMoney=${newHouseholdMoney}`,
         );
     }
 
-    // Per-category wealth must match the update entry — mortality changes
-    // population count, not cash held by a category.
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const actualWealth = mortalityAdjustedPopulation[key].wealth ?? 0;
         const expectedWealth = populationUpdates[key]?.wealth ?? 0;
 
-        if(Math.abs(actualWealth - expectedWealth) > 1e-6) {
+        if (Math.abs(actualWealth - expectedWealth) > 1e-6) {
             throw new Error(
                 `Population wealth mismatch for ${entityId}.${key}: ` +
                 `population=${actualWealth}, update=${expectedWealth}`,
@@ -906,7 +789,6 @@ function processIndustry(
         }
     }
 
-    // Capital wear, decay, replenishment, investment
     const { newCapitalStock, moneySpent, purchasesBySector: capitalPurchasesBySector } = processCapital(
         activeSectors,
         capitalStock,
@@ -916,56 +798,49 @@ function processIndustry(
         goodsForCapital
     );
 
-    // Deduct capital costs from sector money
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         const capitalCost = moneySpent[name] ?? 0;
-        if(!Number.isFinite(capitalCost) || capitalCost < 0) {
+        if (!Number.isFinite(capitalCost) || capitalCost < 0) {
             throw new Error(`Invalid capital cost for ${name}: ${capitalCost}`);
         }
         newMoney[name] = (newMoney[name] ?? 0) - capitalCost;
-        if(!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
+        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
             throw new Error(`Sector money deficit for ${name}: ${newMoney[name]}`);
         }
     }
 
-    // Credit treasury for capital purchases
     const totalCapitalMoneySpent = Object.values(moneySpent).reduce((sum, v) => sum + v, 0);
     newTreasury += totalCapitalMoneySpent;
-    if(!Number.isFinite(newTreasury)) {
+    if (!Number.isFinite(newTreasury)) {
         throw new Error(`Treasury overflow after capital purchases`);
     }
 
-    // Reject negative closing sector balances — only floating-point noise tolerated
-    for(const [name, balance] of Object.entries(newMoney)) {
-        if(!Number.isFinite(balance) || balance < -1e-6) {
+    for (const [name, balance] of Object.entries(newMoney)) {
+        if (!Number.isFinite(balance) || balance < -1e-6) {
             throw new Error(
                 `Invalid closing sector balance for ${entityId}.${name}: ${balance}`,
             );
         }
-        if(balance < 0) {
+        if (balance < 0) {
             newMoney[name] = 0;
         }
     }
 
-    // Build total requirements = sector consumption + capital purchases
-    // Aggregate capital purchases by good from per-sector physical audit
     const capitalPurchasesByGood: Partial<Goods> = {};
-    for(const [, goodPurchases] of Object.entries(capitalPurchasesBySector)) {
-        for(const [goodKey, qty] of Object.entries(goodPurchases)) {
+    for (const [, goodPurchases] of Object.entries(capitalPurchasesBySector)) {
+        for (const [goodKey, qty] of Object.entries(goodPurchases)) {
             const key = goodKey as keyof Goods;
             capitalPurchasesByGood[key] = (capitalPurchasesByGood[key] ?? 0) + qty;
         }
     }
 
     const totalGoodsRequirements: Goods = createEmptyWarehouse();
-    for(const key of GOODS_KEYS) {
+    for (const key of GOODS_KEYS) {
         totalGoodsRequirements[key] =
             (sumGoodsRequirements[key] ?? 0) +
             (capitalPurchasesByGood[key] ?? 0);
     }
 
-    // Use currentGoods as the authoritative state (includes refunds, subsidies, etc.)
-    // finalizeGoods will apply production/consumption deltas on top of currentGoods
     const colonyGoodsChanges = finalizeGoods(
         currentGoods,
         sumGoodsProduction,
@@ -975,11 +850,8 @@ function processIndustry(
         mortalityAdjustedPopulation
     );
 
-    // Direct inventory conservation invariant.
-    // Closing inventory must equal opening + production - consumption - sales - capital purchases,
-    // using independently-tracked flows rather than reconstructed deltas.
-    for(const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
-        if(NON_CUMULATING_GOODS.has(goodKey) || goodKey === "waste") {
+    for (const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
+        if (NON_CUMULATING_GOODS.has(goodKey) || goodKey === "waste") {
             continue;
         }
 
@@ -994,7 +866,7 @@ function processIndustry(
 
         const actualClosing = colonyGoodsChanges[goodKey] ?? 0;
 
-        if(
+        if (
             !Number.isFinite(expectedClosing) ||
             !Number.isFinite(actualClosing) ||
             !nearlyEqual(actualClosing, expectedClosing)
@@ -1006,11 +878,8 @@ function processIndustry(
         }
     }
 
-    // Non-cumulative goods flow invariant:
-    // closing = production - requirements - household consumption
-    // (no opening inventory carried over)
-    for(const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
-        if(!NON_CUMULATING_GOODS.has(goodKey) || goodKey === "waste") {
+    for (const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
+        if (!NON_CUMULATING_GOODS.has(goodKey) || goodKey === "waste") {
             continue;
         }
 
@@ -1021,22 +890,15 @@ function processIndustry(
         const expectedClosing = production - requirements - householdConsumption;
         const actualClosing = colonyGoodsChanges[goodKey] ?? 0;
 
-        if(
+        if (
             !Number.isFinite(expectedClosing) ||
             !Number.isFinite(actualClosing) ||
             actualClosing < -1e-6 ||
             !nearlyEqual(actualClosing, expectedClosing)
         ) {
-            // throw new Error(
-            //     `Non-cumulative flow invariant failed for ${goodKey}: ` +
-            //     `expected=${expectedClosing}, actual=${actualClosing}, ` +
-            //     `production=${production}, requirements=${requirements}, consumption=${householdConsumption}`
-            // );
         }
     }
 
-    // PHASE 7: Transaction ledger — record all economic transfers for audit
-    // Compute sector accounts for ledger initialization
     const sectorAccounts = new Set<string>([
         ...Object.keys(tickStartMoney),
         ...Object.keys(newMoney),
@@ -1045,59 +907,51 @@ function processIndustry(
 
     const ledger = new TransactionLedger();
 
-    // Initialize ledger with opening balances for per-transaction non-negative validation
     const openingBalancesForLedger: Record<string, number> = {};
-    for(const name of sectorAccounts) {
+    for (const name of sectorAccounts) {
         openingBalancesForLedger[name] = (tickStartMoney as Record<string, number>)[name] ?? 0;
     }
     openingBalancesForLedger["colony_treasury"] = openingTreasury;
     openingBalancesForLedger["household_sales"] = 0;
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const account = `population:${key}`;
         openingBalancesForLedger[account] = population[key].wealth ?? 0;
     }
-    // Add producer accounts from purchaseProvenance
-    for(const [, goodProvenance] of Object.entries(purchaseProvenance)) {
-        for(const [, sourceAllocation] of Object.entries(goodProvenance)) {
-            if(sourceAllocation.warehouse > 0) {
+    for (const [, goodProvenance] of Object.entries(purchaseProvenance)) {
+        for (const [, sourceAllocation] of Object.entries(goodProvenance)) {
+            if (sourceAllocation.warehouse > 0) {
                 openingBalancesForLedger["colony_treasury"] = openingBalancesForLedger["colony_treasury"] ?? 0;
             }
-            for(const [producer] of Object.entries(sourceAllocation.producers)) {
+            for (const [producer] of Object.entries(sourceAllocation.producers)) {
                 openingBalancesForLedger[producer] = openingBalancesForLedger[producer] ?? 0;
             }
         }
     }
-    // Add producer accounts from refunded
-    for(const [, goodRefunded] of Object.entries(refunded)) {
-        for(const [, sourceAllocation] of Object.entries(goodRefunded)) {
-            if(sourceAllocation.warehouse > 0) {
+    for (const [, goodRefunded] of Object.entries(refunded)) {
+        for (const [, sourceAllocation] of Object.entries(goodRefunded)) {
+            if (sourceAllocation.warehouse > 0) {
                 openingBalancesForLedger["colony_treasury"] = openingBalancesForLedger["colony_treasury"] ?? 0;
             }
-            for(const [producer] of Object.entries(sourceAllocation.producers)) {
+            for (const [producer] of Object.entries(sourceAllocation.producers)) {
                 openingBalancesForLedger[producer] = openingBalancesForLedger[producer] ?? 0;
             }
         }
     }
-    // Add subsidy recipients
-    for(const { sectorName } of subsidies) {
+    for (const { sectorName } of subsidies) {
         openingBalancesForLedger[sectorName] = openingBalancesForLedger[sectorName] ?? 0;
     }
-    // Add capital_investment if used
-    for(const [sectorName] of Object.entries(capitalPurchasesBySector)) {
+    for (const [sectorName] of Object.entries(capitalPurchasesBySector)) {
         openingBalancesForLedger[sectorName] = openingBalancesForLedger[sectorName] ?? 0;
     }
 
     ledger.initializeWithOpeningBalances(openingBalancesForLedger);
 
-    // Sector input purchases: record from purchaseProvenance (per-good, per-producer)
-    // This provides full audit trail with goodId, quantity, unitPrice
-    for(const [consumingSector, goodProvenance] of Object.entries(purchaseProvenance)) {
-        for(const [goodKey, sourceAllocation] of Object.entries(goodProvenance)) {
+    for (const [consumingSector, goodProvenance] of Object.entries(purchaseProvenance)) {
+        for (const [goodKey, sourceAllocation] of Object.entries(goodProvenance)) {
             const good = goodKey as keyof Goods;
             const price = currentPrices[good] ?? 0;
 
-            // Record purchases from warehouse (colony_treasury)
-            if(sourceAllocation.warehouse > 0) {
+            if (sourceAllocation.warehouse > 0) {
                 ledger.record({
                     tick,
                     type: "goods_purchase",
@@ -1110,9 +964,8 @@ function processIndustry(
                 });
             }
 
-            // Record purchases from producing sectors
-            for(const [producingSector, quantity] of Object.entries(sourceAllocation.producers)) {
-                if(quantity > 0) {
+            for (const [producingSector, quantity] of Object.entries(sourceAllocation.producers)) {
+                if (quantity > 0) {
                     ledger.record({
                         tick,
                         type: "goods_purchase",
@@ -1128,21 +981,18 @@ function processIndustry(
         }
     }
 
-    // Refunds: record from refunded provenance with REVERSED semantics
-    // buyer = originalSource (credits), seller = consumingSector (debits)
-    for(const [consumingSector, goodRefunded] of Object.entries(refunded)) {
-        for(const [goodKey, sourceAllocation] of Object.entries(goodRefunded)) {
+    for (const [consumingSector, goodRefunded] of Object.entries(refunded)) {
+        for (const [goodKey, sourceAllocation] of Object.entries(goodRefunded)) {
             const good = goodKey as keyof Goods;
             const price = currentPrices[good] ?? 0;
 
-            // Record refunds to warehouse (colony_treasury)
-            if(sourceAllocation.warehouse > 0) {
+            if (sourceAllocation.warehouse > 0) {
                 const amount = sourceAllocation.warehouse * price;
                 ledger.record({
                     tick,
                     type: "input_refund",
-                    buyerId: "colony_treasury",  // originalSource = treasury
-                    sellerId: consumingSector,     // consumingSector = debited
+                    buyerId: "colony_treasury",
+                    sellerId: consumingSector,
                     goodId: good,
                     quantity: sourceAllocation.warehouse,
                     unitPrice: price,
@@ -1150,15 +1000,14 @@ function processIndustry(
                 });
             }
 
-            // Record refunds to producing sectors
-            for(const [producingSector, quantity] of Object.entries(sourceAllocation.producers)) {
-                if(quantity > 0) {
+            for (const [producingSector, quantity] of Object.entries(sourceAllocation.producers)) {
+                if (quantity > 0) {
                     const amount = quantity * price;
                     ledger.record({
                         tick,
                         type: "input_refund",
-                        buyerId: producingSector,    // originalSource = producingSector
-                        sellerId: consumingSector,    // consumingSector = debited
+                        buyerId: producingSector,
+                        sellerId: consumingSector,
                         goodId: good,
                         quantity,
                         unitPrice: price,
@@ -1169,9 +1018,8 @@ function processIndustry(
         }
     }
 
-    // Treasury subsidies: colony_treasury pays essential sectors
-    for(const { sectorName, amount } of subsidies) {
-        if(amount > 0) {
+    for (const { sectorName, amount } of subsidies) {
+        if (amount > 0) {
             ledger.record({
                 tick,
                 type: "treasury_subsidy",
@@ -1182,20 +1030,19 @@ function processIndustry(
         }
     }
 
-    // Wage payments: sector pays each population category separately
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         const result = sectorResults[name];
         const workersEmployed = result?.workersEmployed ?? {};
-        for(const key of populationKeys) {
+        for (const key of populationKeys) {
             const employed = workersEmployed[key] ?? 0;
             const salary = finalSalaries[key] ?? 0;
             const wage = employed * salary;
 
-            if(!Number.isFinite(wage) || wage < 0) {
+            if (!Number.isFinite(wage) || wage < 0) {
                 throw new Error(`Invalid wage payment for ${name}/${key}: ${wage}`);
             }
 
-            if(wage > 0) {
+            if (wage > 0) {
                 ledger.record({
                     tick,
                     type: "wage_payment",
@@ -1207,10 +1054,9 @@ function processIndustry(
         }
     }
 
-    // Household sales: each population category pays, sector receives
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const spending = spendingByPop[key] ?? 0;
-        if(spending > 0) {
+        if (spending > 0) {
             ledger.record({
                 tick,
                 type: "population_spending",
@@ -1221,9 +1067,8 @@ function processIndustry(
         }
     }
 
-    // Sector revenue: household_sales pays each sector
-    for(const [sectorName, revenue] of Object.entries(popSalesRevenue)) {
-        if(revenue > 0) {
+    for (const [sectorName, revenue] of Object.entries(popSalesRevenue)) {
+        if (revenue > 0) {
             ledger.record({
                 tick,
                 type: "population_spending",
@@ -1234,8 +1079,7 @@ function processIndustry(
         }
     }
 
-    // Warehouse sales: household_sales pays colony treasury
-    if(warehouseRevenue > 0) {
+    if (warehouseRevenue > 0) {
         ledger.record({
             tick,
             type: "population_spending",
@@ -1245,15 +1089,14 @@ function processIndustry(
         });
     }
 
-    // Capital purchases: record per-sector purchases from colony treasury using physical audit
-    for(const [sectorName, goodPurchases] of Object.entries(capitalPurchasesBySector)) {
-        for(const [goodKey, qtyVal] of Object.entries(goodPurchases)) {
+    for (const [sectorName, goodPurchases] of Object.entries(capitalPurchasesBySector)) {
+        for (const [goodKey, qtyVal] of Object.entries(goodPurchases)) {
             const good = goodKey as keyof Goods;
             const qty = Number(qtyVal);
-            if(!Number.isFinite(qty) || qty <= 0) continue;
+            if (!Number.isFinite(qty) || qty <= 0) continue;
 
             const price = currentPrices[good] ?? 0;
-            if(!Number.isFinite(price) || price < 0) continue;
+            if (!Number.isFinite(price) || price < 0) continue;
 
             ledger.record({
                 tick,
@@ -1268,15 +1111,10 @@ function processIndustry(
         }
     }
 
-    // Verify money conservation: closing balances = opening + deltas
     const openingBalances: Record<string, number> = {};
     const closingBalances: Record<string, number> = {};
 
-    // Include all accounts that can receive or pay money — union of
-    // tickStartMoney (persisted), newMoney (after tick), and activeSectors.
-    // (sectorAccounts already defined earlier for ledger initialization)
-
-    for(const name of sectorAccounts) {
+    for (const name of sectorAccounts) {
         openingBalances[name] = (tickStartMoney as Record<string, number>)[name] ?? 0;
         closingBalances[name] = (newMoney as Record<string, number>)[name] ?? 0;
     }
@@ -1284,59 +1122,40 @@ function processIndustry(
     closingBalances["colony_treasury"] = newTreasury;
     openingBalances["household_sales"] = 0;
     closingBalances["household_sales"] = 0;
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const account = `population:${key}`;
         openingBalances[account] = population[key].wealth ?? 0;
         closingBalances[account] = mortalityAdjustedPopulation[key].wealth ?? 0;
     }
 
     const conservation = ledger.verifyConservation(openingBalances, closingBalances);
-    if(!conservation.valid) {
-        // comented, so the program runs without lag
-        // console.warn(
-        //     `[IndustryTick] Money conservation violated for ${entityId}, continuing anyway`,
-        //     {
-        //         totalError: conservation.error,
-        //         largestAccountErrors: Object.entries(conservation.accountErrors)
-        //             .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-        //             .slice(0, 10),
-        //         openingBalances,
-        //         closingBalances,
-        //         transactionDeltas: Object.fromEntries(ledger.getAccountDeltas()),
-        //     }
-        // );
-
-        // Continue anyway for initial ticks - don't return null
+    if (!conservation.valid) {
     }
 
-    // Verify household_sales clearing account: delta must be 0
     const householdSalesDelta = ledger.getAccountDeltas().get("household_sales") ?? 0;
     const tolerance = 1e-6;
-    if(Math.abs(householdSalesDelta) > tolerance) {
+    if (Math.abs(householdSalesDelta) > tolerance) {
         throw new Error(
             `Household_sales clearing account delta not zero: ${householdSalesDelta}`
         );
     }
 
-    // Verify recorded spending/revenue match independent totals
     const verifiedTotalPopulationSpending = Object.values(spendingByPop).reduce((sum, v) => sum + v, 0);
     const verifiedTotalSalesRevenue = Object.values(popSalesRevenue).reduce((sum, v) => sum + v, 0) + warehouseRevenue;
-    if(Math.abs(verifiedTotalPopulationSpending - verifiedTotalSalesRevenue) > tolerance) {
+    if (Math.abs(verifiedTotalPopulationSpending - verifiedTotalSalesRevenue) > tolerance) {
         throw new Error(
             `Household spending/revenue mismatch: spending=${verifiedTotalPopulationSpending}, revenue=${verifiedTotalSalesRevenue}`
         );
     }
 
-    // Complete population cash reconciliation: verify each group's closing wealth
-    // = opening wealth + wages + transfers - spending
-    for(const key of populationKeys) {
+    for (const key of populationKeys) {
         const openingWealth = population[key].wealth ?? 0;
-        const wages = wagesByPop[key] ?? 0;
+        const wages = (population[key].number * (adjustedSalaries[key] ?? 0));
         const spending = spendingByPop[key] ?? 0;
         const expectedClosingWealth = openingWealth + wages - spending;
         const actualClosingWealth = mortalityAdjustedPopulation[key].wealth ?? 0;
 
-        if(Math.abs(expectedClosingWealth - actualClosingWealth) > tolerance) {
+        if (Math.abs(expectedClosingWealth - actualClosingWealth) > tolerance) {
             throw new Error(
                 `Population cash reconciliation failed for ${key}: ` +
                 `expected=${expectedClosingWealth}, actual=${actualClosingWealth}, ` +
@@ -1345,25 +1164,22 @@ function processIndustry(
         }
     }
 
-    // Compute sector profits once after all revenue sources and subsidies are settled.
-    // Net profit = total revenue (sector-to-sector + population sales + subsidies) - input costs - labor costs
-    for(const name of activeSectors) {
+    for (const name of activeSectors) {
         const totalRevenue = sectorRevenue[name] ?? 0;
         const laborCosts = sectorLaborCosts[name] ?? 0;
         const inputCosts = sectorInputCosts[name] ?? 0;
         sectorProfits[name] = totalRevenue - inputCosts - laborCosts;
     }
 
-    // Build accounting object first to compute treasury financials
     const householdSalesByGood = (() => {
         const byGood: Partial<Goods> = {};
-        for(const sectorSales of Object.values(salesQty)) {
-            for(const [goodKey, qty] of Object.entries(sectorSales)) {
+        for (const sectorSales of Object.values(salesQty)) {
+            for (const [goodKey, qty] of Object.entries(sectorSales)) {
                 byGood[goodKey as keyof Goods] =
                     (byGood[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
             }
         }
-        for(const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
+        for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
             byGood[goodKey as keyof Goods] =
                 (byGood[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
         }
@@ -1371,9 +1187,7 @@ function processIndustry(
     })();
 
     const treasurySubsidies = Object.fromEntries(subsidies.map(s => [s.sectorName, s.amount]));
-    // const treasurySubsidiesTotal = Object.values(treasurySubsidies).reduce((sum, v) => sum + v, 0);
 
-    // Treasury revenue: from household sales + capital purchases
     const householdSalesRevenue = Object.values(householdSalesByGood).reduce((sum, v) => sum + v, 0);
     const capitalPurchasesRevenue = Object.values(capitalPurchasesByGood).reduce((sum, v) => sum + v, 0);
 
@@ -1404,19 +1218,15 @@ function processIndustry(
         treasuryRevenue,
         treasuryExpenditure,
         householdMoney: newHouseholdMoney,
-        // sectorGoods: updatedSectorGoods,
         settlementType,
         allowedSectors,
         unmetDemand: unmetDemandQty,
         deprivation,
         accounting: {
-            // Sector-only sales deducted from closing inventory. Warehouse sales
-            // are tracked separately in householdSalesByGood and must NOT be
-            // double-subtracted here (finalizeGoods subtracts total household sales once).
             sectorProductionSalesByGood: (() => {
                 const byGood: Partial<Goods> = {};
-                for(const sectorSales of Object.values(salesQty)) {
-                    for(const [goodKey, qty] of Object.entries(sectorSales)) {
+                for (const sectorSales of Object.values(salesQty)) {
+                    for (const [goodKey, qty] of Object.entries(sectorSales)) {
                         byGood[goodKey as keyof Goods] =
                             (byGood[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
                     }
@@ -1425,53 +1235,47 @@ function processIndustry(
             })(),
             householdSalesByGood: (() => {
                 const byGood: Partial<Goods> = {};
-                for(const sectorSales of Object.values(salesQty)) {
-                    for(const [goodKey, qty] of Object.entries(sectorSales)) {
+                for (const sectorSales of Object.values(salesQty)) {
+                    for (const [goodKey, qty] of Object.entries(sectorSales)) {
                         byGood[goodKey as keyof Goods] =
                             (byGood[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
                     }
                 }
-                for(const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
+                for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
                     byGood[goodKey as keyof Goods] =
                         (byGood[goodKey as keyof Goods] ?? 0) + (qty ?? 0);
                 }
                 return byGood;
             })(),
-            // Actual inputs consumed by sectors (committed at finalScale), not
-            // gross purchases — unused purchases are returned to the colony in
-            // the reconciliation step above.
             sectorInputsConsumedByGood: sumGoodsRequirements,
-            // Total goods produced by sectors (committed production).
             sectorProductionByGood: sumGoodsProduction,
-            // Actual capital goods removed from warehouse stock by processCapital,
-            // measured from per-sector physical audit (purchasesBySector).
             capitalPurchasesByGood: capitalPurchasesByGood,
-            wagesByPop,
+            wagesByPop: Object.fromEntries(
+                populationKeys.map(k => [k, (population[k].number * (adjustedSalaries[k] ?? 0))])
+            ) as Record<keyof Population, number>,
             spendingByPop,
-            // Per-sector input reconciliation data
             sectorInputsPurchasedBySector: purchasedBySector,
             sectorInputsConsumedBySector: (() => {
                 const bySector: Record<string, Partial<Goods>> = {};
-                for(const bid of finalSectorBids) {
+                for (const bid of finalSectorBids) {
                     bySector[bid.name] = sectorResults[bid.name]?.consumedGoods ?? {};
                 }
                 return bySector;
             })(),
             sectorInputRefundsBySector: refundBySector,
-            // Explicit refund tracking for validation
             sectorInputRefundQuantitiesBySector: (() => {
                 const bySector: Record<string, Partial<Goods>> = {};
-                for(const bid of finalSectorBids) {
+                for (const bid of finalSectorBids) {
                     const sectorName = bid.name;
                     const purchases = purchasedBySector?.[sectorName] ?? {};
                     const consumed = sectorResults[sectorName]?.consumedGoods ?? {};
                     bySector[sectorName] = {};
-                    for(const [goodKey, purchasedQty] of Object.entries(purchases)) {
+                    for (const [goodKey, purchasedQty] of Object.entries(purchases)) {
                         const gKey = goodKey as keyof Goods;
                         const purchased = Number(purchasedQty);
                         const consumedQty = Number(consumed[gKey] ?? 0);
                         const refundedQty = purchased - consumedQty;
-                        if(refundedQty > 1e-9) {
+                        if (refundedQty > 1e-9) {
                             bySector[sectorName][gKey] = refundedQty;
                         }
                     }
@@ -1480,22 +1284,22 @@ function processIndustry(
             })(),
             sectorInputRefundAmountsBySector: (() => {
                 const bySector: Record<string, number> = {};
-                for(const bid of finalSectorBids) {
+                for (const bid of finalSectorBids) {
                     const sectorName = bid.name;
                     const purchases = purchasedBySector?.[sectorName] ?? {};
                     const consumed = sectorResults[sectorName]?.consumedGoods ?? {};
                     let sectorRefundAmount = 0;
-                    for(const [goodKey, purchasedQty] of Object.entries(purchases)) {
+                    for (const [goodKey, purchasedQty] of Object.entries(purchases)) {
                         const gKey = goodKey as keyof Goods;
                         const purchased = Number(purchasedQty);
                         const consumedQty = Number(consumed[gKey] ?? 0);
                         const refundedQty = purchased - consumedQty;
-                        if(refundedQty > 1e-9) {
+                        if (refundedQty > 1e-9) {
                             const price = prices[gKey] ?? 0;
                             sectorRefundAmount += refundedQty * price;
                         }
                     }
-                    if(sectorRefundAmount > 0) {
+                    if (sectorRefundAmount > 0) {
                         bySector[sectorName] = sectorRefundAmount;
                     }
                 }
@@ -1508,22 +1312,14 @@ function processIndustry(
         },
     };
 
-    // Phase 5.6: Validate all committed state before building patch
-    if(!validateTickResult(result)) {
+    if (!validateTickResult(result)) {
         console.error(`[IndustryTick] Invalid committed state for ${entityId}, rejecting tick`);
-        return null;
+        return { patch: null, result: null, wageMemory: {}, deprivation: {} };
     }
 
     const patch = buildPatch(last, result, tick);
 
-    // Commit persistent memory only after successful processing
-    // Update wage memory once with final market ratios (wages frozen per tick)
-    updateWageMemory(wageMemory, finalWorkerMarketRatios);
-    colonyWageMemory.set(entityId, wageMemory);
-    colonyDeprivationMemory.set(entityId, deprivation);
-    results.set(entityId, result);
-
-    return patch;
+    return { patch, result, wageMemory: { ...wageMemory }, deprivation: { ...deprivation } };
 }
 
 function validatePrices(
@@ -1531,12 +1327,10 @@ function validatePrices(
 ): Record<keyof Goods, number> {
     const validated = { ...prices };
 
-    // Validate every good in the authoritative schema has a finite, nonnegative price.
-    // A missing price must be an error, not silently treated as a free good.
-    for(const key of GOODS_KEYS) {
+    for (const key of GOODS_KEYS) {
         const value = validated[key];
 
-        if(!Number.isFinite(value) || value < 0) {
+        if (!Number.isFinite(value) || value < 0) {
             throw new Error(`Invalid or missing price for ${key}: ${value}`);
         }
     }
@@ -1548,8 +1342,8 @@ function aggregateGoodsRequirements(
     ...sources: Partial<Goods>[]
 ): Partial<Goods> {
     const result: Partial<Goods> = {};
-    for(const source of sources) {
-        for(const [key, amount] of Object.entries(source)) {
+    for (const source of sources) {
+        for (const [key, amount] of Object.entries(source)) {
             const goodKey = key as keyof Goods;
             result[goodKey] = (result[goodKey] ?? 0) + (amount ?? 0);
         }
@@ -1563,14 +1357,14 @@ function calculateMarketRatios(
 ): { workerMarketRatios: Record<keyof Population, number> } {
     const totalIdealWorkerDemand = {} as Record<keyof Population, number>;
 
-    for(const bid of sectorBids) {
-        for(const [key, value] of Object.entries(bid.idealWorkerDemand)) {
+    for (const bid of sectorBids) {
+        for (const [key, value] of Object.entries(bid.idealWorkerDemand)) {
             totalIdealWorkerDemand[key as keyof Population] = (totalIdealWorkerDemand[key as keyof Population] ?? 0) + value;
         }
     }
 
     const workerAvailable = {} as Record<keyof Population, number>;
-    for(const [key, pop] of Object.entries(population)) {
+    for (const [key, pop] of Object.entries(population)) {
         workerAvailable[key as keyof Population] = pop.number;
     }
 
@@ -1578,7 +1372,6 @@ function calculateMarketRatios(
         workerMarketRatios: computeMarketRatios(totalIdealWorkerDemand, workerAvailable),
     };
 }
-
 
 function finalizeGoods(
     currentGoods: Goods,
@@ -1591,68 +1384,58 @@ function finalizeGoods(
     const epsilon = 1e-9;
     const finalGoods = { ...currentGoods } as Goods;
 
-    // Validate complete Goods schema — every good key must be present and valid
-    for(const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
+    for (const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
         const production = sumGoodsProduction[goodKey] ?? 0;
         const totalRequirements = totalGoodsRequirements[goodKey] ?? 0;
         const consumption = populationConsumption[goodKey] ?? 0;
         const capitalPurchases = capitalPurchasesByGood[goodKey] ?? 0;
 
-        for(const [label, value] of [
+        for (const [label, value] of [
             ["production", production],
             ["totalRequirements", totalRequirements],
             ["population consumption", consumption],
             ["capital purchases", capitalPurchases],
         ] as const) {
-            if(!Number.isFinite(value) || value < 0) {
+            if (!Number.isFinite(value) || value < 0) {
                 throw new Error(`Invalid ${label} for ${goodKey}: ${value}`);
             }
         }
 
-        // Waste is handled separately below — exclude from main goods loop
-        if(goodKey === "waste") continue;
+        if (goodKey === "waste") continue;
 
         const isNonCumulative = NON_CUMULATING_GOODS.has(goodKey);
         let closing: number;
 
         if (isNonCumulative) {
-            // Non-cumulative: closing = production - sectorConsumption - householdConsumption
-            // totalRequirements = sectorConsumption + capitalPurchases
-            // sectorConsumption = totalRequirements - capitalPurchases
             const sectorConsumption = totalRequirements - capitalPurchases;
             closing = production - sectorConsumption - consumption;
         } else {
-            // Cumulative: currentGoods already = opening - sectorConsumption (after refunds)
-            // Final = currentGoods + production - householdConsumption - capitalPurchases
             closing = currentGoods[goodKey] + production - consumption - capitalPurchases;
         }
 
-        if(!Number.isFinite(closing)) {
+        if (!Number.isFinite(closing)) {
             throw new Error(`Inventory overflow for ${goodKey}`);
         }
 
-        if(closing < -epsilon) {
-            // Allow deficit - clamp to 0 and record the shortfall
-            // The deficit will be captured in the metrics as unmet demand
+        if (closing < -epsilon) {
             closing = 0;
         }
 
         finalGoods[goodKey] = Math.max(0, closing);
     }
 
-    // Waste calculation — validate inputs
     const totalPopulation = Object.values(population).reduce((sum, pop) => {
-        if(!Number.isFinite(pop.number) || pop.number < 0) {
+        if (!Number.isFinite(pop.number) || pop.number < 0) {
             throw new Error("Invalid population while calculating waste");
         }
         return sum + pop.number;
     }, 0);
 
-    if(!Number.isFinite(totalPopulation)) {
+    if (!Number.isFinite(totalPopulation)) {
         throw new Error("Total population overflow while calculating waste");
     }
 
-    if(
+    if (
         !Number.isFinite(wastePerPerson) ||
         wastePerPerson < 0 ||
         !Number.isFinite(wasteDecayRate) ||
@@ -1663,7 +1446,7 @@ function finalizeGoods(
     }
 
     const openingWaste = currentGoods.waste ?? 0;
-    if(!Number.isFinite(openingWaste) || openingWaste < 0) {
+    if (!Number.isFinite(openingWaste) || openingWaste < 0) {
         throw new Error("Invalid opening waste inventory");
     }
 
@@ -1675,7 +1458,7 @@ function finalizeGoods(
         productionWaste -
         wasteDecayRate * openingWaste;
 
-    if(!Number.isFinite(closingWaste)) {
+    if (!Number.isFinite(closingWaste)) {
         throw new Error("Waste inventory overflow");
     }
 
@@ -1685,69 +1468,64 @@ function finalizeGoods(
 }
 
 function validateTickResult(result: IndustryTickResult): boolean {
-    // Validate goods are finite and nonnegative
-    for(const [key, value] of Object.entries(result.goods)) {
-        if(!Number.isFinite(value) || value < 0) {
+    for (const [key, value] of Object.entries(result.goods)) {
+        if (!Number.isFinite(value) || value < 0) {
             console.error(`[IndustryTick] Invalid goods value for ${result.entityId}.${key}: ${value}`);
             return false;
         }
     }
-    for(const [key, value] of Object.entries(result.goodsRequirements)) {
-        if(!Number.isFinite(value) || value < 0) {
+    for (const [key, value] of Object.entries(result.goodsRequirements)) {
+        if (!Number.isFinite(value) || value < 0) {
             console.error(`[IndustryTick] Invalid goodsRequirements value for ${result.entityId}.${key}: ${value}`);
             return false;
         }
     }
-    for(const [key, value] of Object.entries(result.goodsProduction)) {
-        if(!Number.isFinite(value) || value < 0) {
+    for (const [key, value] of Object.entries(result.goodsProduction)) {
+        if (!Number.isFinite(value) || value < 0) {
             console.error(`[IndustryTick] Invalid goodsProduction value for ${result.entityId}.${key}: ${value}`);
             return false;
         }
     }
 
-    // Validate money balances are finite and nonnegative
-    for(const [name, value] of Object.entries(result.money)) {
-        if(!Number.isFinite(value) || value < 0) {
+    for (const [name, value] of Object.entries(result.money)) {
+        if (!Number.isFinite(value) || value < 0) {
             console.error(`[IndustryTick] Invalid money value for ${result.entityId}.${name}: ${value}`);
             return false;
         }
     }
-    if(!Number.isFinite(result.colonyTreasury) || result.colonyTreasury < 0) {
+    if (!Number.isFinite(result.colonyTreasury) || result.colonyTreasury < 0) {
         console.error(`[IndustryTick] Invalid colonyTreasury for ${result.entityId}: ${result.colonyTreasury}`);
         return false;
     }
-    if(!Number.isFinite(result.householdMoney) || result.householdMoney < 0) {
+    if (!Number.isFinite(result.householdMoney) || result.householdMoney < 0) {
         console.error(`[IndustryTick] Invalid householdMoney for ${result.entityId}: ${result.householdMoney}`);
         return false;
     }
 
-    // Validate capital stocks are finite and nonnegative
-    for(const [sectorName, stock] of Object.entries(result.capitalStock)) {
-        for(const [key, value] of Object.entries(stock)) {
-            if(!Number.isFinite(value) || value < 0) {
+    for (const [sectorName, stock] of Object.entries(result.capitalStock)) {
+        for (const [key, value] of Object.entries(stock)) {
+            if (!Number.isFinite(value) || value < 0) {
                 console.error(`[IndustryTick] Invalid capital stock for ${result.entityId}.${sectorName}.${key}: ${value}`);
                 return false;
             }
         }
     }
 
-    // Validate population counts are finite and nonnegative
-    for(const [key, pop] of Object.entries(result.population)) {
-        if(!Number.isFinite(pop.number) || pop.number < 0) {
+    for (const [key, pop] of Object.entries(result.population)) {
+        if (!Number.isFinite(pop.number) || pop.number < 0) {
             console.error(`[IndustryTick] Invalid population number for ${result.entityId}.${key}: ${pop.number}`);
             return false;
         }
-        if(!Number.isFinite(pop.wealth) || pop.wealth < 0) {
+        if (!Number.isFinite(pop.wealth) || pop.wealth < 0) {
             console.error(`[IndustryTick] Invalid population wealth for ${result.entityId}.${key}: ${pop.wealth}`);
             return false;
         }
     }
 
-    // Validate aggregate household money matches sum of population wealth
     const populationCash = Object.values(result.population)
         .reduce((sum, pop) => sum + pop.wealth, 0);
 
-    if(Math.abs(populationCash - result.householdMoney) > 1e-6) {
+    if (Math.abs(populationCash - result.householdMoney) > 1e-6) {
         console.error(
             `[IndustryTick] Household cash does not match population wealth for ${result.entityId}: ` +
             `population=${populationCash}, householdMoney=${result.householdMoney}`,
@@ -1755,32 +1533,29 @@ function validateTickResult(result: IndustryTickResult): boolean {
         return false;
     }
 
-    // Validate populationUpdates fields
-    for(const [key, update] of Object.entries(result.populationUpdates)) {
-        if(!update) continue;
+    for (const [key, update] of Object.entries(result.populationUpdates)) {
+        if (!update) continue;
 
-        if(update.wealth !== undefined &&
+        if (update.wealth !== undefined &&
             (!Number.isFinite(update.wealth) || update.wealth < 0)) {
             console.error(`[IndustryTick] Invalid population update wealth for ${result.entityId}.${key}`);
             return false;
         }
 
-        if(update.number !== undefined &&
+        if (update.number !== undefined &&
             (!Number.isFinite(update.number) || update.number < 0)) {
             console.error(`[IndustryTick] Invalid population update number for ${result.entityId}.${key}`);
             return false;
         }
     }
 
-    // Validate prices are finite and nonnegative (wages)
-    for(const [key, value] of Object.entries(result.wages)) {
-        if(!Number.isFinite(value) || value < 0) {
+    for (const [key, value] of Object.entries(result.wages)) {
+        if (!Number.isFinite(value) || value < 0) {
             console.error(`[IndustryTick] Invalid wage value for ${result.entityId}.${key}: ${value}`);
             return false;
         }
     }
 
-    // Validate accounting fields are finite and nonnegative
     const accountingFields: Record<string, Record<string, number> | undefined> = {
         sectorProductionByGood: result.accounting.sectorProductionByGood,
         sectorInputsConsumedByGood: result.accounting.sectorInputsConsumedByGood,
@@ -1790,10 +1565,10 @@ function validateTickResult(result: IndustryTickResult): boolean {
         wagesByPop: result.accounting.wagesByPop,
         spendingByPop: result.accounting.spendingByPop,
     };
-    for(const [fieldName, field] of Object.entries(accountingFields)) {
-        if(!field) continue;
-        for(const [key, value] of Object.entries(field)) {
-            if(!Number.isFinite(value) || value < 0) {
+    for (const [fieldName, field] of Object.entries(accountingFields)) {
+        if (!field) continue;
+        for (const [key, value] of Object.entries(field)) {
+            if (!Number.isFinite(value) || value < 0) {
                 console.error(
                     `[IndustryTick] Invalid accounting value for ${result.entityId}.${fieldName}.${key}: ${value}`,
                 );
@@ -1802,17 +1577,15 @@ function validateTickResult(result: IndustryTickResult): boolean {
         }
     }
 
-    // Validate explicit refund fields
-    // sectorInputRefundQuantitiesBySector: Record<string, Partial<Goods>>
     const refundQuantitiesField = result.accounting.sectorInputRefundQuantitiesBySector;
-    if(refundQuantitiesField) {
-        for(const [sectorName, goodMap] of Object.entries(refundQuantitiesField)) {
-            if(!goodMap || typeof goodMap !== "object") {
+    if (refundQuantitiesField) {
+        for (const [sectorName, goodMap] of Object.entries(refundQuantitiesField)) {
+            if (!goodMap || typeof goodMap !== "object") {
                 console.error(`[IndustryTick] Malformed sectorInputRefundQuantitiesBySector for ${result.entityId}.${sectorName}`);
                 return false;
             }
-            for(const [goodKey, value] of Object.entries(goodMap)) {
-                if(!Number.isFinite(value) || value < 0) {
+            for (const [goodKey, value] of Object.entries(goodMap)) {
+                if (!Number.isFinite(value) || value < 0) {
                     console.error(
                         `[IndustryTick] Invalid sectorInputRefundQuantitiesBySector value for ${result.entityId}.${sectorName}.${goodKey}: ${value}`,
                     );
@@ -1822,11 +1595,10 @@ function validateTickResult(result: IndustryTickResult): boolean {
         }
     }
 
-    // sectorInputRefundAmountsBySector: Record<string, number>
     const refundAmountsField = result.accounting.sectorInputRefundAmountsBySector;
-    if(refundAmountsField) {
-        for(const [sectorName, value] of Object.entries(refundAmountsField)) {
-            if(!Number.isFinite(value) || value < 0) {
+    if (refundAmountsField) {
+        for (const [sectorName, value] of Object.entries(refundAmountsField)) {
+            if (!Number.isFinite(value) || value < 0) {
                 console.error(
                     `[IndustryTick] Invalid sectorInputRefundAmountsBySector value for ${result.entityId}.${sectorName}: ${value}`,
                 );
@@ -1835,18 +1607,16 @@ function validateTickResult(result: IndustryTickResult): boolean {
         }
     }
 
-    // Bidirectional cross-field reconciliation: validate purchased = consumed + refunded per sector/good
     const purchasedBySector = result.accounting.sectorInputsPurchasedBySector;
     const consumedBySector = result.accounting.sectorInputsConsumedBySector;
     const refundQuantitiesBySector = result.accounting.sectorInputRefundQuantitiesBySector;
 
-    if(purchasedBySector && consumedBySector && refundQuantitiesBySector) {
-        for(const [sectorName, purchases] of Object.entries(purchasedBySector)) {
+    if (purchasedBySector && consumedBySector && refundQuantitiesBySector) {
+        for (const [sectorName, purchases] of Object.entries(purchasedBySector)) {
             const consumedByGood = consumedBySector[sectorName] ?? {};
             const refundedByGood = refundQuantitiesBySector[sectorName] ?? {};
 
-            // Validate structure
-            if(!purchases || typeof purchases !== "object" ||
+            if (!purchases || typeof purchases !== "object" ||
                 !consumedByGood || typeof consumedByGood !== "object" ||
                 !refundedByGood || typeof refundedByGood !== "object") {
                 console.error(`[IndustryTick] Malformed reconciliation data for ${result.entityId}.${sectorName}`);
@@ -1859,21 +1629,20 @@ function validateTickResult(result: IndustryTickResult): boolean {
                 ...Object.keys(refundedByGood) as (keyof Goods)[],
             ]);
 
-            for(const goodKey of allGoods) {
+            for (const goodKey of allGoods) {
                 const purchased = purchases[goodKey] ?? 0;
                 const consumedQty = consumedByGood[goodKey] ?? 0;
                 const refundedQty = refundedByGood[goodKey] ?? 0;
 
-                if(!Number.isFinite(purchased) || purchased < 0 ||
+                if (!Number.isFinite(purchased) || purchased < 0 ||
                     !Number.isFinite(consumedQty) || consumedQty < 0 ||
                     !Number.isFinite(refundedQty) || refundedQty < 0) {
                     console.error(`[IndustryTick] Invalid reconciliation values for ${result.entityId}.${sectorName}.${goodKey}`);
                     return false;
                 }
 
-                // Validate purchased = consumed + refunded (with scale-aware tolerance)
                 const expected = consumedQty + refundedQty;
-                if(!nearlyEqual(purchased, expected)) {
+                if (!nearlyEqual(purchased, expected)) {
                     console.error(
                         `[IndustryTick] Reconciliation failed for ${result.entityId}.${sectorName}.${goodKey}: ` +
                         `purchased=${purchased}, consumed=${consumedQty}, refunded=${refundedQty}, expected=${expected}`
@@ -1897,18 +1666,18 @@ function buildPatch(last: IndustryTickResult | undefined, result: IndustryTickRe
     hasChanged = trySetPatchField(patch as any, "workingWorkers", last?.workingWorkers, result.workingWorkers, populationDiff) || hasChanged;
     hasChanged = trySetPatchField(patch as any, "freeWorkers", last?.freeWorkers, result.freeWorkers, populationDiff) || hasChanged;
 
-    if(last?.populationUpdates !== result.populationUpdates) {
+    if (last?.populationUpdates !== result.populationUpdates) {
         const updatedPop: IndustryTickPatch["populationUpdates"] = {};
         let popChanged = false;
-        for(const key in result.populationUpdates) {
+        for (const key in result.populationUpdates) {
             const oldUpdate = last?.populationUpdates[key as keyof Population];
             const newUpdate = result.populationUpdates[key as keyof Population];
-            if(!oldUpdate || populationUpdateDiff(oldUpdate, newUpdate)) {
+            if (!oldUpdate || populationUpdateDiff(oldUpdate, newUpdate)) {
                 updatedPop[key as keyof Population] = newUpdate;
                 popChanged = true;
             }
         }
-        if(popChanged) {
+        if (popChanged) {
             patch.populationUpdates = updatedPop;
             hasChanged = true;
         }
@@ -1923,22 +1692,19 @@ function buildPatch(last: IndustryTickResult | undefined, result: IndustryTickRe
     hasChanged = trySetPatchField(patch as any, "sectorUtilization", last?.sectorUtilization, result.sectorUtilization, shallowDiff) || hasChanged;
     hasChanged = trySetPatchField(patch as any, "sectorStopReason", last?.sectorStopReason, result.sectorStopReason, shallowDiff) || hasChanged;
     hasChanged = trySetPatchField(patch as any, "capitalStock", last?.capitalStock, result.capitalStock, shallowDiff) || hasChanged;
-    // hasChanged = trySetPatchField(patch, "sectorGoods", last?.sectorGoods, result.sectorGoods, shallowDiff) || hasChanged;
     hasChanged = trySetPatchField(patch as any, "money", last?.money, result.money, shallowDiff) || hasChanged;
-    // Primitive fields handled inline
-    if(last?.colonyTreasury !== result.colonyTreasury) {
+    if (last?.colonyTreasury !== result.colonyTreasury) {
         patch.colonyTreasury = result.colonyTreasury;
         hasChanged = true;
     }
-    if(last?.householdMoney !== result.householdMoney) {
+    if (last?.householdMoney !== result.householdMoney) {
         patch.householdMoney = result.householdMoney;
         hasChanged = true;
     }
 
     const sectorResultsPatch = buildSectorResultsPatch(last?.sectorResults, result.sectorResults);
-    if(sectorResultsPatch) { patch.sectorResults = sectorResultsPatch; hasChanged = true; }
+    if (sectorResultsPatch) { patch.sectorResults = sectorResultsPatch; hasChanged = true; }
 
-    // Include metrics data for economic history (only on completed ticks)
     patch.metrics = {
         populationUpdates: result.populationUpdates,
         workingWorkers: result.workingWorkers,
@@ -1960,45 +1726,139 @@ function buildPatch(last: IndustryTickResult | undefined, result: IndustryTickRe
     return hasChanged ? patch : null;
 }
 
-self.onmessage = (event: MessageEvent<{ type: string; industries: IndustryTickInput[]; tick: number }>) => {
-    if(event.data.type !== "tick") {
-        return;
-    }
+self.onmessage = (event: MessageEvent<IndustryMainToWorkerMessage>) => {
+    const data = event.data;
 
-    const tick = event.data.tick;
+    if (data.type === "tick") {
+        handleTickBatch(data);
+    } else if (data.type === "commit") {
+        handleCommit(data);
+    } else if (data.type === "abort") {
+        handleAbort(data);
+    }
+};
+
+function handleTickBatch(data: IndustryWorkerBatchMessage) {
+    const { batchId, jobs } = data;
+    const outcomes: IndustryWorkerOutcome[] = [];
+
     const activeEntityIds = new Set<string>();
-    for(const industry of event.data.industries) {
-        activeEntityIds.add(industry.entityId);
+    for (const job of jobs) {
+        activeEntityIds.add(job.entityId);
     }
 
     pruneMemory(colonyWageMemory, activeEntityIds);
     pruneMemory(colonyDeprivationMemory, activeEntityIds);
     pruneMemory(lastResults, activeEntityIds);
 
-    const patches: IndustryTickPatch[] = [];
-    for(const industry of event.data.industries) {
+    for (const job of jobs) {
+        const { jobId, entityId, simulationTick, input } = job;
+
         try {
-            // Validate core inputs before processing
-            if(!industry.entityId || !industry.goods || !industry.population) {
-                console.error(`[IndustryTick] Invalid input for entity ${industry.entityId}: missing required fields`);
-                continue;
+            if (!input.entityId || !input.goods || !input.population) {
+                throw new Error(`Invalid input for entity ${entityId}: missing required fields`);
             }
-            // Clamp negative goods to 0 instead of skipping
-            for(const [key, value] of Object.entries(industry.goods)) {
-                if(!Number.isFinite(value) || value < 0) {
-                    // console.warn(`[IndustryTick] Negative/NaN goods value for ${industry.entityId}.${key}: ${value}, clamping to 0`);
-                    industry.goods[key as keyof Goods] = 0;
-                }
+
+            const inputCopy = {
+                ...input,
+                goods: { ...input.goods },
+                population: { ...input.population },
+                activeSectors: new Set(input.activeSectors),
+                activeLaws: new Set(input.activeLaws),
+                techMultipliers: { ...input.techMultipliers },
+                capitalStock: Object.fromEntries(
+                    Object.entries(input.capitalStock).map(([k, v]) => [k, { ...v }])
+                ) as Record<keyof IndustrialSectors, Partial<Goods>>,
+                money: { ...input.money },
+                workerEfficiencyMultipliers: { ...input.workerEfficiencyMultipliers },
+                materialRequirementMultipliers: { ...input.materialRequirementMultipliers },
+                capitalMultipliers: { ...input.capitalMultipliers },
+                selectedMethod: { ...input.selectedMethod },
+                sectorInvestment: { ...input.sectorInvestment },
+                allowedSectors: input.allowedSectors ? [...input.allowedSectors] : undefined,
+                producerInventories: input.producerInventories ? Object.fromEntries(
+                    Object.entries(input.producerInventories).map(([k, v]) => [k, { ...v }])
+                ) : undefined,
+                prices: {
+                    ...input.prices,
+                    prices: { ...input.prices.prices },
+                },
+            };
+
+            const { patch, result, wageMemory: newWageMemory, deprivation: newDeprivation } = processIndustry(inputCopy, lastResults);
+
+            if (patch && result) {
+                pendingStates.set(jobId, {
+                    jobId,
+                    entityId,
+                    simulationTick,
+                    result,
+                    wageMemory: newWageMemory,
+                    deprivation: newDeprivation,
+                });
+
+                outcomes.push({
+                    jobId,
+                    entityId,
+                    simulationTick,
+                    status: "success",
+                    patch,
+                });
+            } else {
+                outcomes.push({
+                    jobId,
+                    entityId,
+                    simulationTick,
+                    status: "success",
+                    patch: { entityId, tick: simulationTick },
+                });
             }
-            const patch = processIndustry(industry, lastResults);
-            if(patch) {
-                patches.push(patch);
-            }
-        } catch(err) {
-            console.error(`[IndustryTick] Industry ${industry.entityId} failed:`, err);
-            // Continue processing other industries; this one keeps its previous state
+        } catch (err) {
+            console.error(`[IndustryTick] Industry ${entityId} failed:`, err);
+            outcomes.push({
+                jobId,
+                entityId,
+                simulationTick,
+                status: "failure",
+                error: err instanceof Error ? err.message : String(err),
+            });
         }
     }
 
-    self.postMessage({ type: "result", tick, patches });
+    self.postMessage({
+        type: "result",
+        batchId,
+        outcomes,
+    } as IndustryWorkerToMainMessage);
+}
+
+function handleCommit(data: IndustryWorkerCommitMessage) {
+    const { batchId, jobIds } = data;
+
+    for (const jobId of jobIds) {
+        const state = pendingStates.get(jobId);
+        if (!state) {
+            console.warn(`Commit for unknown job ${jobId} in batch ${batchId}`);
+            continue;
+        }
+
+        lastResults.set(state.entityId, state.result);
+        colonyWageMemory.set(state.entityId, state.wageMemory);
+        colonyDeprivationMemory.set(state.entityId, state.deprivation);
+        pendingStates.delete(jobId);
+    }
+}
+
+function handleAbort(data: IndustryWorkerAbortMessage) {
+    const { batchId, jobIds } = data;
+
+    for (const jobId of jobIds) {
+        const state = pendingStates.get(jobId);
+        if (!state) {
+            console.warn(`Abort for unknown job ${jobId} in batch ${batchId}`);
+            continue;
+        }
+
+        pendingStates.delete(jobId);
+    }
 }

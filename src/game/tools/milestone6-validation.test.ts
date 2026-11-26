@@ -31,6 +31,7 @@ function advanceTick(input: IndustryTickInput, result: IndustryTickResult): Indu
 
 	return {
 		...result,
+		jobId: "test-job",
 		activeSectors: new Set(input.activeSectors),
 		settlementType: input.settlementType,
 		allowedSectors: input.allowedSectors,

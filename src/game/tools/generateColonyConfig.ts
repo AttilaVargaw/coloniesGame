@@ -71,6 +71,7 @@ export function generateColonyConfig(
 
 	return {
 		entityId: "test-colony",
+		jobId: "test-job",
 		activeSectors: new Set(activeSectors),
 		goods,
 		population,

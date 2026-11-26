@@ -16,6 +16,7 @@ export interface PriceSnapshot {
 
 export interface IndustryTickInput {
     entityId: string;
+    jobId: string;
     activeSectors: Set<keyof IndustrialSectors>;
     goods: Goods;
     population: Population;

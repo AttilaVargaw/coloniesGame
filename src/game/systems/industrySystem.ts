@@ -4,9 +4,11 @@ import { SystemWithNodes } from "@engine/systems/system";
 import { DayPassedEvent, IndustryUpdatedEvent } from "@/engine/lib/events";
 import { IndustryTickCompletedEvent } from "@/engine/lib/events/IndustryTickCompletedEvent";
 import { Engine } from "@/engine/core/engine";
+import { Entity } from "@/engine/entities/entity";
 import { Goods, basePrices } from "../data/Goods";
 import { Population, PopulationBreakdown } from "../data/Population";
 import type { IndustryTickPatch } from "../workers/IndustryTickPatch";
+import type { IndustryTickInput } from "../workers/IndustryTickInput";
 import type { SectorResult } from "../systems/generateIndustrialSector";
 import { IndustryWorkerPool } from "./industryWorkerPool";
 import { MarketPriceSystem } from "./MarketPriceSystem";
@@ -14,6 +16,7 @@ import type { IndustrialSectors } from "../components/Factories";
 import { laws } from "./laws";
 import { PriceSnapshot } from "../workers/IndustryTickInput";
 import { industrySectorBlueprints } from "./sectorBlueprints";
+import { generateJobId } from "../workers/IndustryWorkerMessages";
 
 export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     // eslint-disable-next-line class-methods-use-this,no-empty-function
@@ -23,14 +26,20 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     private workerPool: IndustryWorkerPool | null = null;
     private tickCounter = 0;
     private latestAppliedTick = new Map<string, number>();
-    private pendingTicks = new Set<string>();
+    private inFlightTicks = new Map<string, number>();
+    private inFlightJobIds = new Map<string, string>();
+    private targetTicks = new Map<string, number>();
+    private retryCount = new Map<string, number>();
+    private readonly MAX_RETRIES = 3;
 
     private ensureWorkerPool() {
         if(!this.workerPool) {
             this.workerPool = new IndustryWorkerPool({
                 workerCount: Math.min(navigator.hardwareConcurrency || 4, 8),
-                onMessage: this.handleWorkerMessage,
-                onError: (message) => console.error("Industry worker pool error:", message),
+                callbacks: {
+                    onOutcomes: this.handleWorkerOutcomes,
+                    onError: (message) => console.error("Industry worker pool error:", message),
+                },
             });
             this.workerPool.start();
         }
@@ -64,6 +73,104 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         };
     }
 
+    private queueTick(
+        entity: Entity,
+        industry: IndustryComponent,
+        tick: number,
+        industriesToTick: IndustryTickInput[]
+    ) {
+        // Initialize new colonies at tick 0 (will process tick 1 first)
+        if (!this.latestAppliedTick.has(entity.id)) {
+            this.latestAppliedTick.set(entity.id, 0);
+        }
+        const jobId = generateJobId();
+        this.inFlightTicks.set(entity.id, tick);
+        this.inFlightJobIds.set(entity.id, jobId);
+
+        const techMultipliers: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
+        const capitalStock: Record<keyof IndustrialSectors, Partial<Goods>> = {} as Record<keyof IndustrialSectors, Partial<Goods>>;
+        const money = industry.money;
+
+        const bannedSectors = new Set<keyof IndustrialSectors>();
+        const lawMultiplier: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
+        for (const sectorKey of industry.activeSectors) {
+            lawMultiplier[sectorKey] = 1;
+        }
+        for (const lawId of industry.activeLaws) {
+            const law = laws.get(lawId);
+            if (!law) continue;
+            for (const effect of law.effects) {
+                if (effect.type === "disable_sector" && effect.sector) {
+                    bannedSectors.add(effect.sector as keyof IndustrialSectors);
+                }
+                if (effect.type === "efficiency_penalty" && effect.sector) {
+                    const s = effect.sector as keyof IndustrialSectors;
+                    lawMultiplier[s] = (lawMultiplier[s] ?? 1) * effect.value;
+                }
+            }
+        }
+        const effectiveActiveSectors = new Set([...industry.activeSectors].filter(s => !bannedSectors.has(s)));
+
+        // Calculate governance capacity and demand
+        let governanceCapacity = 0;
+        let totalGovernanceDemand = 0;
+        let lawEnforcementCapacity = 0;
+        let totalLawEnforcementDemand = 0;
+        let defenseCapacity = 0;
+        let totalDefenseDemand = 0;
+        for (const sectorKey of effectiveActiveSectors) {
+            const blueprint = industrySectorBlueprints.get(sectorKey);
+            if (blueprint) {
+                if (blueprint.governanceCapacity) {
+                    governanceCapacity += blueprint.governanceCapacity;
+                }
+                totalGovernanceDemand += blueprint.governanceDemand ?? 0;
+                if (blueprint.lawEnforcementCapacity) {
+                    lawEnforcementCapacity += blueprint.lawEnforcementCapacity;
+                }
+                totalLawEnforcementDemand += blueprint.lawEnforcementDemand ?? 0;
+                if (blueprint.defenseCapacity) {
+                    defenseCapacity += blueprint.defenseCapacity;
+                }
+                totalDefenseDemand += blueprint.defenseDemand ?? 0;
+            }
+        }
+
+        for (const sectorKey of effectiveActiveSectors) {
+            techMultipliers[sectorKey] = (industry.techMultipliers[sectorKey] ?? 1) * (lawMultiplier[sectorKey] ?? 1);
+            capitalStock[sectorKey] = industry.capitalStock[sectorKey] ?? {};
+        }
+
+        industriesToTick.push({
+            entityId: entity.id,
+            jobId,
+            activeSectors: effectiveActiveSectors,
+            goods: industry.goods,
+            population: industry.population,
+            techMultipliers,
+            capitalStock,
+            money,
+            settlementType: industry.settlementType,
+            allowedSectors: [...effectiveActiveSectors],
+            workerEfficiencyMultipliers: industry.workerEfficiencyMultipliers,
+            materialRequirementMultipliers: industry.materialRequirementMultipliers,
+            capitalMultipliers: industry.capitalMultipliers,
+            selectedMethod: industry.selectedMethod,
+            colonyTreasury: industry.colonyTreasury,
+            sectorInvestment: industry.sectorInvestment,
+            activeLaws: industry.activeLaws,
+            tick,
+            producerInventories: industry.producerInventories ?? {},
+            prices: this.getPriceSnapshot(entity.id),
+            governanceCapacity,
+            totalGovernanceDemand,
+            lawEnforcementCapacity,
+            totalLawEnforcementDemand,
+            defenseCapacity,
+            totalDefenseDemand,
+        });
+    }
+
     instantSubscriptions = new Set<(node: IndustryComponent) => void>()
 
     subscribeToInstantUpdate(fn: (node: IndustryComponent) => void) {
@@ -74,55 +181,168 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         this.instantSubscriptions.delete(fn)
     }
 
-    private handleWorkerMessage = (event: { type: string; tick: number; patches: IndustryTickPatch[] }) => {
-        if(event.type !== "result") {
-            return
+    private handleWorkerOutcomes = (outcomes: Array<{
+        jobId: string;
+        entityId: string;
+        simulationTick: number;
+        status: "success" | "failure";
+        patch?: IndustryTickPatch;
+        error?: string;
+    }>) => {
+        console.log("Worker outcomes received:", outcomes.length);
+
+        const outcomesByEntity = new Map<string, typeof outcomes[0]>();
+        for (const outcome of outcomes) {
+            outcomesByEntity.set(outcome.entityId, outcome);
         }
 
-        console.log("Update done")
+        const nextTicksToProcess: IndustryTickInput[] = [];
 
-        const patchesMap = new Map(event.patches.map((r) => [r.entityId, r]));
+        for (const { entity, industry } of this.nodes) {
+            const outcome = outcomesByEntity.get(entity.id);
+            const inFlightTick = this.inFlightTicks.get(entity.id);
+            const inFlightJobId = this.inFlightJobIds.get(entity.id);
 
-        for(const { entity, industry } of this.nodes) {
-            const patch = patchesMap.get(entity.id);
-            if(!patch) {
-                continue
-            }
-
-            // Reject stale patches from previous ticks
-            const lastTick = this.latestAppliedTick.get(entity.id) ?? -1;
-            if(patch.tick <= lastTick) {
-                console.log("update rejected ")
+            if (!outcome) {
+                // No outcome for this entity
+                if (inFlightTick !== undefined) {
+                    console.warn(`Entity ${entity.id} missing outcome for in-flight tick ${inFlightTick}`);
+                    this.handleFailedJob(entity, industry, inFlightTick, nextTicksToProcess);
+                }
                 continue;
             }
 
-            applyPatch(industry, patch);
-            this.latestAppliedTick.set(entity.id, patch.tick);
-            this.engine?.reindexEntity(entity);
-
-            // Emit tick-completed event with metrics for economic history
-            if(patch.metrics) {
-                this.engine?.dispatchEvent(
-                    new IndustryTickCompletedEvent({
-                        entity,
-                        tick: patch.tick,
-                        metrics: patch.metrics,
-                    })
-                );
+            // Verify job ID matches
+            if (inFlightJobId !== undefined && inFlightJobId !== outcome.jobId) {
+                console.warn(`Outcome jobId ${outcome.jobId} doesn't match in-flight jobId ${inFlightJobId} for ${entity.id}`);
+                // This is a stale outcome - ignore it
+                continue;
             }
 
-            // Emit general update event for UI/reactivity
-            for(const handler of this.instantSubscriptions) {
-                handler(industry)
+            if (outcome.status === "failure") {
+                console.error(`Job ${outcome.jobId} for entity ${entity.id} failed: ${outcome.error}`);
+                this.handleFailedJob(entity, industry, inFlightTick ?? outcome.simulationTick, nextTicksToProcess);
+                continue;
             }
-            this.engine?.dispatchEvent(new IndustryUpdatedEvent(entity));
+
+            // Success case
+            const patch = outcome.patch!;
+            
+            // Verify tick matches
+            if (inFlightTick !== undefined && inFlightTick !== patch.tick) {
+                console.warn(`Patch tick ${patch.tick} doesn't match in-flight tick ${inFlightTick} for ${entity.id}`);
+                this.handleFailedJob(entity, industry, inFlightTick, nextTicksToProcess);
+                continue;
+            }
+
+            // Validate sequential order
+            const lastAppliedTick = this.latestAppliedTick.get(entity.id) ?? 0;
+            const expectedTick = lastAppliedTick + 1;
+
+            if (patch.tick !== expectedTick) {
+                console.log(`Patch rejected for ${entity.id}: expected sequential tick ${expectedTick}, got ${patch.tick}`);
+                this.handleFailedJob(entity, industry, inFlightTick ?? patch.tick, nextTicksToProcess);
+                continue;
+            }
+
+            // Valid patch - apply it
+            this.applyPatchAndScheduleNext(entity, industry, patch, nextTicksToProcess);
         }
 
-        // Clear pending flag for processed entities
-        for(const patch of event.patches) {
-            this.pendingTicks.delete(patch.entityId);
+        // Also clear in-flight for any entities that had outcomes but weren't in nodes (e.g. removed)
+        for (const outcome of outcomes) {
+            if (!this.nodes.some(n => n.entity.id === outcome.entityId)) {
+                this.inFlightTicks.delete(outcome.entityId);
+                this.inFlightJobIds.delete(outcome.entityId);
+                this.targetTicks.delete(outcome.entityId);
+                this.latestAppliedTick.delete(outcome.entityId);
+                this.retryCount.delete(outcome.entityId);
+            }
+        }
+
+        // Flush all queued next-tick requests in a single batch
+        if (nextTicksToProcess.length > 0) {
+            this.workerPool?.tick(nextTicksToProcess);
         }
     };
+
+    private applyPatchAndScheduleNext(
+        entity: Entity,
+        industry: IndustryComponent,
+        patch: IndustryTickPatch,
+        industriesToTick: IndustryTickInput[]
+    ) {
+        applyPatch(industry, patch);
+        this.latestAppliedTick.set(entity.id, patch.tick);
+        this.engine?.reindexEntity(entity);
+
+        // Emit tick-completed event with metrics for economic history
+        if (patch.metrics) {
+            this.engine?.dispatchEvent(
+                new IndustryTickCompletedEvent({
+                    entity,
+                    tick: patch.tick,
+                    metrics: patch.metrics,
+                })
+            );
+        }
+
+        // Emit general update event for UI/reactivity
+        for (const handler of this.instantSubscriptions) {
+            handler(industry)
+        }
+        this.engine?.dispatchEvent(new IndustryUpdatedEvent(entity));
+
+        // Clear in-flight state and retry count on success
+        this.inFlightTicks.delete(entity.id);
+        this.inFlightJobIds.delete(entity.id);
+        this.retryCount.delete(entity.id);
+
+        // Schedule next tick if entity is behind target
+        this.scheduleNextTickIfNeeded(entity, industry, industriesToTick);
+    }
+
+    private handleFailedJob(
+        entity: Entity,
+        industry: IndustryComponent,
+        failedTick: number,
+        industriesToTick: IndustryTickInput[]
+    ) {
+        // Clear the failed in-flight state
+        this.inFlightTicks.delete(entity.id);
+        this.inFlightJobIds.delete(entity.id);
+
+        const retries = (this.retryCount.get(entity.id) ?? 0) + 1;
+        this.retryCount.set(entity.id, retries);
+
+        if (retries > this.MAX_RETRIES) {
+            console.error(`Entity ${entity.id} exceeded max retries (${this.MAX_RETRIES}) for tick ${failedTick}. Giving up.`);
+            // Reset to allow future attempts after some time, or mark as failed permanently
+            this.retryCount.delete(entity.id);
+            return;
+        }
+
+        console.log(`Retrying entity ${entity.id} for tick ${failedTick} (attempt ${retries}/${this.MAX_RETRIES})`);
+        // Re-queue the same tick
+        this.queueTick(entity, industry, failedTick, industriesToTick);
+    }
+
+    private scheduleNextTickIfNeeded(
+        entity: Entity,
+        industry: IndustryComponent,
+        industriesToTick: IndustryTickInput[]
+    ) {
+        const lastAppliedTick = this.latestAppliedTick.get(entity.id) ?? 0;
+        const targetTick = this.targetTicks.get(entity.id) ?? lastAppliedTick;
+        const nextTick = lastAppliedTick + 1;
+
+        if (nextTick <= targetTick) {
+            this.queueTick(entity, industry, nextTick, industriesToTick);
+        } else {
+            // Entity has caught up to target
+            this.targetTicks.delete(entity.id);
+        }
+    }
 
     private onDayPassed = () => {
         this.ensureWorkerPool();
@@ -130,97 +350,62 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 
         console.log("start update")
 
-        const industries = this.nodes
-            .filter(({ entity }) => !this.pendingTicks.has(entity.id))
-            .map(({ entity, industry }) => {
-                this.pendingTicks.add(entity.id);
+        // Clean up tracking for entities that no longer exist
+        const currentEntityIds = new Set(this.nodes.map(n => n.entity.id));
+        for (const entityId of this.inFlightTicks.keys()) {
+            if (!currentEntityIds.has(entityId)) {
+                this.inFlightTicks.delete(entityId);
+                this.inFlightJobIds.delete(entityId);
+                this.targetTicks.delete(entityId);
+                this.latestAppliedTick.delete(entityId);
+                this.retryCount.delete(entityId);
+            }
+        }
+        for (const entityId of this.targetTicks.keys()) {
+            if (!currentEntityIds.has(entityId)) {
+                this.targetTicks.delete(entityId);
+                this.latestAppliedTick.delete(entityId);
+                this.retryCount.delete(entityId);
+            }
+        }
+        for (const entityId of this.latestAppliedTick.keys()) {
+            if (!currentEntityIds.has(entityId)) {
+                this.latestAppliedTick.delete(entityId);
+                this.retryCount.delete(entityId);
+            }
+        }
+        // Clean up orphaned retry counts
+        for (const entityId of this.retryCount.keys()) {
+            if (!currentEntityIds.has(entityId)) {
+                this.retryCount.delete(entityId);
+            }
+        }
+        // Clean up orphaned job IDs
+        for (const entityId of this.inFlightJobIds.keys()) {
+            if (!currentEntityIds.has(entityId)) {
+                this.inFlightJobIds.delete(entityId);
+            }
+        }
 
-                const techMultipliers: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
-                const capitalStock: Record<keyof IndustrialSectors, Partial<Goods>> = {} as Record<keyof IndustrialSectors, Partial<Goods>>;
-                const money = industry.money;
-                const sectorGoods = {} as Record<keyof IndustrialSectors, Goods>;
+        // Update target tick for all entities
+        for (const { entity } of this.nodes) {
+            this.targetTicks.set(entity.id, this.tickCounter);
+        }
 
-                const bannedSectors = new Set<keyof IndustrialSectors>();
-                const lawMultiplier: Record<keyof IndustrialSectors, number> = {} as Record<keyof IndustrialSectors, number>;
-                for(const sectorKey of industry.activeSectors) {
-                    lawMultiplier[sectorKey] = 1;
+        // Schedule next tick for entities not currently in flight
+        const industriesToTick: IndustryTickInput[] = [];
+        for (const { entity, industry } of this.nodes) {
+            if (!this.inFlightTicks.has(entity.id)) {
+                const nextTick = (this.latestAppliedTick.get(entity.id) ?? 0) + 1;
+                const targetTick = this.targetTicks.get(entity.id) ?? nextTick;
+                
+                if (nextTick <= targetTick) {
+                    this.queueTick(entity, industry, nextTick, industriesToTick);
                 }
-                for(const lawId of industry.activeLaws) {
-                    const law = laws.get(lawId);
-                    if(!law) continue;
-                    for(const effect of law.effects) {
-                        if(effect.type === "disable_sector" && effect.sector) {
-                            bannedSectors.add(effect.sector as keyof IndustrialSectors);
-                        }
-                        if(effect.type === "efficiency_penalty" && effect.sector) {
-                            const s = effect.sector as keyof IndustrialSectors;
-                            lawMultiplier[s] = (lawMultiplier[s] ?? 1) * effect.value;
-                        }
-                    }
-                }
-                const effectiveActiveSectors = new Set([...industry.activeSectors].filter(s => !bannedSectors.has(s)));
+            }
+        }
 
-                // Calculate governance capacity and demand
-                let governanceCapacity = 0;
-                let totalGovernanceDemand = 0;
-                let lawEnforcementCapacity = 0;
-                let totalLawEnforcementDemand = 0;
-                let defenseCapacity = 0;
-                let totalDefenseDemand = 0;
-                for(const sectorKey of effectiveActiveSectors) {
-                    const blueprint = industrySectorBlueprints.get(sectorKey);
-                    if(blueprint) {
-                        if(blueprint.governanceCapacity) {
-                            governanceCapacity += blueprint.governanceCapacity;
-                        }
-                        totalGovernanceDemand += blueprint.governanceDemand ?? 0;
-                        if(blueprint.lawEnforcementCapacity) {
-                            lawEnforcementCapacity += blueprint.lawEnforcementCapacity;
-                        }
-                        totalLawEnforcementDemand += blueprint.lawEnforcementDemand ?? 0;
-                        if(blueprint.defenseCapacity) {
-                            defenseCapacity += blueprint.defenseCapacity;
-                        }
-                        totalDefenseDemand += blueprint.defenseDemand ?? 0;
-                    }
-                }
-
-                for(const sectorKey of effectiveActiveSectors) {
-                    techMultipliers[sectorKey] = (industry.techMultipliers[sectorKey] ?? 1) * (lawMultiplier[sectorKey] ?? 1);
-                    capitalStock[sectorKey] = industry.capitalStock[sectorKey] ?? {};
-                }
-
-                return {
-                    entityId: entity.id,
-                    activeSectors: effectiveActiveSectors,
-                    goods: industry.goods,
-                    population: industry.population,
-                    techMultipliers,
-                    capitalStock,
-                    money,
-                    sectorGoods,
-                    settlementType: industry.settlementType,
-                    allowedSectors: [...effectiveActiveSectors],
-                    workerEfficiencyMultipliers: industry.workerEfficiencyMultipliers,
-                    materialRequirementMultipliers: industry.materialRequirementMultipliers,
-                    capitalMultipliers: industry.capitalMultipliers,
-                    selectedMethod: industry.selectedMethod,
-                    colonyTreasury: industry.colonyTreasury,
-                    sectorInvestment: industry.sectorInvestment,
-                    activeLaws: industry.activeLaws,
-                    tick: this.tickCounter,
-                    producerInventories: industry.producerInventories ?? {},
-                    prices: this.getPriceSnapshot(entity.id),
-                    governanceCapacity,
-                    totalGovernanceDemand,
-                    lawEnforcementCapacity,
-                    totalLawEnforcementDemand,
-                    defenseCapacity,
-                    totalDefenseDemand,
-                };
-            });
-
-        this.workerPool?.tick(industries);
+        this.workerPool?.tick(industriesToTick);
     };
 
     removeFromEngine(): this {

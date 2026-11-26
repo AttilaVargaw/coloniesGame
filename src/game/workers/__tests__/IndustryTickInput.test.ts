@@ -13,6 +13,7 @@ describe("IndustryTickInput", () => {
         
         const input: IndustryTickInput = {
             entityId: "test",
+            jobId: "test-job",
             activeSectors: new Set(),
             goods: {} as any,
             population: {} as any,

@@ -142,9 +142,10 @@ describe("Phase 1 — Baseline determinism and invariants", () => {
 					effectiveTick: (input.tick ?? 0) + 1,
 					prices: input.prices?.prices ?? { ...basePrices },
 				};
-				input = {
-					...result,
-					activeSectors: new Set(baseInput.activeSectors),
+input = {
+				...result,
+				jobId: "test-job",
+				activeSectors: new Set(baseInput.activeSectors),
 					settlementType: baseInput.settlementType,
 					allowedSectors: baseInput.allowedSectors,
 					techMultipliers: baseInput.techMultipliers,
@@ -343,6 +344,7 @@ describe("Phase 1 — Baseline determinism and invariants", () => {
 
 			input = {
 				...result,
+				jobId: "test-job",
 				activeSectors: new Set(baseInput.activeSectors),
 				settlementType: baseInput.settlementType,
 				allowedSectors: baseInput.allowedSectors,
