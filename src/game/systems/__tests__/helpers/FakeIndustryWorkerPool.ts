@@ -49,6 +49,7 @@ export class FakeIndustryWorkerPool {
 
     private autoComplete = true;
     private defaultPatch: IndustryTickPatch | null = null;
+    private immediateMode = false;
 
     constructor() {}
 
@@ -62,6 +63,10 @@ export class FakeIndustryWorkerPool {
 
     setDefaultPatch(patch: IndustryTickPatch | null) {
         this.defaultPatch = patch;
+    }
+
+    setImmediateMode(immediate: boolean) {
+        this.immediateMode = immediate;
     }
 
     tick(industries: IndustryTickInput[]) {
@@ -83,6 +88,7 @@ export class FakeIndustryWorkerPool {
 
         this.pendingBatches.set(batchId, {
             jobs,
+            completedOutcomes: new Map<string, IndustryWorkerOutcome>(),
             timeoutId: null,
         });
 
@@ -138,6 +144,10 @@ export class FakeIndustryWorkerPool {
         }
 
         const outcomes = customOutcomes ?? this.generateDefaultOutcomes(batch.jobs);
+        // Store all outcomes
+        for (let i = 0; i < batch.jobs.length; i++) {
+            batch.completedOutcomes.set(batch.jobs[i].jobId, outcomes[i]);
+        }
         this.completedJobs.push(...outcomes.map(o => ({ ...o, batchId })));
         this.callbacks.onOutcomes(outcomes);
         this.pendingBatches.delete(batchId);
@@ -152,10 +162,22 @@ export class FakeIndustryWorkerPool {
         for (const [batchId, batch] of this.pendingBatches) {
             const job = batch.jobs.find(j => j.jobId === jobId);
             if (job) {
-                // Complete just this job, keep other jobs in the batch pending
+                // Store outcome for this job
                 const customOutcome = outcome ?? this.generateDefaultOutcomes([job])[0];
-                this.completedJobs.push({ ...customOutcome, batchId });
-                this.callbacks.onOutcomes([customOutcome]);
+                batch.completedOutcomes.set(jobId, customOutcome);
+                
+                // Check if all jobs in this batch are complete
+                if (batch.completedOutcomes.size === batch.jobs.length) {
+                    // All jobs done - flush outcomes and call callback
+                    const allOutcomes = batch.jobs.map(j => batch.completedOutcomes.get(j.jobId)!);
+                    this.completedJobs.push(...allOutcomes.map(o => ({ ...o, batchId })));
+                    this.callbacks.onOutcomes(allOutcomes);
+                    this.pendingBatches.delete(batchId);
+                } else if (this.immediateMode) {
+                    // In immediate mode, call callback immediately for each job
+                    this.completedJobs.push({ ...customOutcome, batchId });
+                    this.callbacks.onOutcomes([customOutcome]);
+                }
                 return;
             }
         }
@@ -166,7 +188,7 @@ export class FakeIndustryWorkerPool {
         for (const [batchId, batch] of this.pendingBatches) {
             const job = batch.jobs.find(j => j.jobId === jobId);
             if (job) {
-                // Fail just this job, keep other jobs in the batch pending
+                // Store failure outcome for this job
                 const customOutcome: IndustryWorkerOutcome = {
                     jobId,
                     entityId: job.entityId,
@@ -174,8 +196,19 @@ export class FakeIndustryWorkerPool {
                     status: "failure",
                     error,
                 };
-                this.completedJobs.push({ ...customOutcome, batchId });
-                this.callbacks.onOutcomes([customOutcome]);
+                batch.completedOutcomes.set(jobId, customOutcome);
+                
+                // Check if all jobs in this batch are complete
+                if (batch.completedOutcomes.size === batch.jobs.length) {
+                    const allOutcomes = batch.jobs.map(j => batch.completedOutcomes.get(j.jobId)!);
+                    this.completedJobs.push(...allOutcomes.map(o => ({ ...o, batchId })));
+                    this.callbacks.onOutcomes(allOutcomes);
+                    this.pendingBatches.delete(batchId);
+                } else if (this.immediateMode) {
+                    // In immediate mode, call callback immediately for each job
+                    this.completedJobs.push({ ...customOutcome, batchId });
+                    this.callbacks.onOutcomes([customOutcome]);
+                }
                 return;
             }
         }
@@ -186,7 +219,7 @@ export class FakeIndustryWorkerPool {
         // Check batchHistory if not in pendingBatches
         let batch = this.pendingBatches.get(batchId);
         if (!batch) {
-            batch = { jobs: this.batchHistory.get(batchId) || [], timeoutId: null };
+            batch = { jobs: this.batchHistory.get(batchId) || [], completedOutcomes: new Map(), timeoutId: null };
             if (!batch.jobs.length) {
                 throw new Error(`Batch ${batchId} not found`);
             }
@@ -203,7 +236,7 @@ export class FakeIndustryWorkerPool {
         // Check batchHistory if not in pendingBatches
         let batch = this.pendingBatches.get(batchId);
         if (!batch) {
-            batch = { jobs: this.batchHistory.get(batchId) || [], timeoutId: null };
+            batch = { jobs: this.batchHistory.get(batchId) || [], completedOutcomes: new Map(), timeoutId: null };
             if (!batch.jobs.length) {
                 throw new Error(`Batch ${batchId} not found`);
             }
@@ -220,7 +253,7 @@ export class FakeIndustryWorkerPool {
         // Check batchHistory if not in pendingBatches
         let batch = this.pendingBatches.get(batchId);
         if (!batch) {
-            batch = { jobs: this.batchHistory.get(batchId) || [], timeoutId: null };
+            batch = { jobs: this.batchHistory.get(batchId) || [], completedOutcomes: new Map(), timeoutId: null };
             if (!batch.jobs.length) {
                 throw new Error(`Batch ${batchId} not found`);
             }
@@ -235,6 +268,10 @@ export class FakeIndustryWorkerPool {
             status: "failure" as const,
             error: `Batch ${batchId} timed out`,
         }));
+        // Store all failure outcomes
+        for (let i = 0; i < batch.jobs.length; i++) {
+            batch.completedOutcomes.set(batch.jobs[i].jobId, failureOutcomes[i]);
+        }
         this.completedJobs.push(...failureOutcomes.map(o => ({ ...o, batchId })));
         this.callbacks.onOutcomes(failureOutcomes);
     }
@@ -246,7 +283,7 @@ export class FakeIndustryWorkerPool {
         const allBatches = new Map([...this.pendingBatches]);
         for (const [batchId, jobs] of this.batchHistory) {
             if (!allBatches.has(batchId)) {
-                allBatches.set(batchId, { jobs, timeoutId: null });
+                allBatches.set(batchId, { jobs, completedOutcomes: new Map(), timeoutId: null });
             }
         }
         
@@ -259,6 +296,10 @@ export class FakeIndustryWorkerPool {
                 status: "failure" as const,
                 error: `Worker ${workerIndex} crashed: ${error}`,
             }));
+            // Store all failure outcomes
+            for (let i = 0; i < batch.jobs.length; i++) {
+                batch.completedOutcomes.set(batch.jobs[i].jobId, failureOutcomes[i]);
+            }
             this.completedJobs.push(...failureOutcomes.map(o => ({ ...o, batchId })));
             this.callbacks.onOutcomes(failureOutcomes);
         }

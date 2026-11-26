@@ -32,6 +32,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
         fakePool = new FakeIndustryWorkerPool();
         recorder = new IndustryTestRecorder();
         fakePool.setAutoComplete(false);
+        fakePool.setImmediateMode(true); // Enable immediate mode for testing
 
         (system as any).workerPool = {
             start: vi.fn(),

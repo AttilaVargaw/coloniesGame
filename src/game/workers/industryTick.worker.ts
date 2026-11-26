@@ -611,6 +611,22 @@ function processIndustry(
         }
     }
 
+    // Subtract household sales (fulfilled demand + warehouse sales) from currentGoods
+    for (const [goodKey, qty] of Object.entries(fulfilledDemandQty)) {
+        const key = goodKey as keyof Goods;
+        currentGoods[key] = Math.max(0, (currentGoods[key] ?? 0) - qty);
+    }
+    for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
+        const key = goodKey as keyof Goods;
+        currentGoods[key] = Math.max(0, (currentGoods[key] ?? 0) - qty);
+    }
+
+    // Subtract industrial consumption (sumGoodsRequirements) from currentGoods
+    for (const [goodKey, qty] of Object.entries(sumGoodsRequirements)) {
+        const key = goodKey as keyof Goods;
+        currentGoods[key] = Math.max(0, (currentGoods[key] ?? 0) - qty);
+    }
+
     const goodsForCapital: Goods = { ...currentGoods };
     for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
         const key = goodKey as keyof Goods;
@@ -845,7 +861,6 @@ function processIndustry(
         currentGoods,
         sumGoodsProduction,
         totalGoodsRequirements,
-        fulfilledDemandQty,
         capitalPurchasesByGood,
         mortalityAdjustedPopulation
     );
@@ -1377,7 +1392,6 @@ function finalizeGoods(
     currentGoods: Goods,
     sumGoodsProduction: Goods,
     totalGoodsRequirements: Goods,
-    populationConsumption: Partial<Goods>,
     capitalPurchasesByGood: Partial<Goods>,
     population: Population
 ): Goods {
@@ -1387,13 +1401,11 @@ function finalizeGoods(
     for (const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
         const production = sumGoodsProduction[goodKey] ?? 0;
         const totalRequirements = totalGoodsRequirements[goodKey] ?? 0;
-        const consumption = populationConsumption[goodKey] ?? 0;
         const capitalPurchases = capitalPurchasesByGood[goodKey] ?? 0;
 
         for (const [label, value] of [
             ["production", production],
             ["totalRequirements", totalRequirements],
-            ["population consumption", consumption],
             ["capital purchases", capitalPurchases],
         ] as const) {
             if (!Number.isFinite(value) || value < 0) {
@@ -1408,9 +1420,9 @@ function finalizeGoods(
 
         if (isNonCumulative) {
             const sectorConsumption = totalRequirements - capitalPurchases;
-            closing = production - sectorConsumption - consumption;
+            closing = production - sectorConsumption;
         } else {
-            closing = currentGoods[goodKey] + production - consumption - capitalPurchases;
+            closing = currentGoods[goodKey] + production - capitalPurchases;
         }
 
         if (!Number.isFinite(closing)) {
