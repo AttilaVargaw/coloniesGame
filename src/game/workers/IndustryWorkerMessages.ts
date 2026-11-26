@@ -15,6 +15,8 @@ export type IndustryWorkerOutcome =
         simulationTick: number;
         status: "success";
         patch: IndustryTickPatch;
+        hash?: string;
+        hashJson?: string;
     }
     | {
         jobId: string;

@@ -26,6 +26,7 @@ import { settleProvenance } from "./provenanceSettlement";
 import { computeDeprivation, computeMortalityRates, applyMortality } from "./demographics";
 import { SectorDecisions } from "../systems/sectorBehaviorTree/bt";
 import type { IndustryWorkerJob, IndustryWorkerOutcome, IndustryWorkerToMainMessage, IndustryMainToWorkerMessage, IndustryWorkerBatchMessage, IndustryWorkerCommitMessage, IndustryWorkerAbortMessage } from "./IndustryWorkerMessages";
+import { computeTickStateHash, computeDetailedStateHash } from "./tickStateHash";
 
 const ESSENTIAL_GOODS: (keyof Goods)[] = ["food", "water", "energy", "healthcare", "agriculturalGoods"];
 
@@ -1834,6 +1835,15 @@ function handleTickBatch(data: IndustryWorkerBatchMessage) {
                 status: "failure",
                 error: err instanceof Error ? err.message : String(err),
             });
+        }
+    }
+
+    // Add hash to successful outcomes for determinism tracking
+    for (const outcome of outcomes) {
+        if (outcome.status === "success" && outcome.patch) {
+            const { hash, json } = computeDetailedStateHash(outcome.patch);
+            (outcome as any).hash = hash;
+            (outcome as any).hashJson = json;
         }
     }
 

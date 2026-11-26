@@ -17,6 +17,7 @@ import { laws } from "./laws";
 import { PriceSnapshot } from "../workers/IndustryTickInput";
 import { industrySectorBlueprints } from "./sectorBlueprints";
 import { generateJobId } from "../workers/IndustryWorkerMessages";
+import { computeTickStateHash, computeDetailedStateHash } from "../workers/tickStateHash";
 
 export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     // eslint-disable-next-line class-methods-use-this,no-empty-function
@@ -276,6 +277,11 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         this.latestAppliedTick.set(entity.id, patch.tick);
         this.engine?.reindexEntity(entity);
 
+        // Compute hash of committed state for determinism tracking
+        const committedState = this.extractCommittedState(entity, industry);
+        const { hash, json } = computeDetailedStateHash(committedState);
+        console.log(`[DETERMINISM COMMITTED] tick=${patch.tick} entityId=${entity.id} hash=${hash}`);
+
         // Emit tick-completed event with metrics for economic history
         if (patch.metrics) {
             this.engine?.dispatchEvent(
@@ -300,6 +306,29 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 
         // Schedule next tick if entity is behind target
         this.scheduleNextTickIfNeeded(entity, industry, industriesToTick);
+    }
+
+    private extractCommittedState(entity: Entity, industry: IndustryComponent): any {
+        return {
+            entityId: entity.id,
+            tick: this.latestAppliedTick.get(entity.id),
+            goods: { ...industry.goods },
+            population: { ...industry.population },
+            money: { ...industry.money },
+            colonyTreasury: industry.colonyTreasury,
+            sectorInvestment: { ...industry.sectorInvestment },
+            capitalStock: JSON.parse(JSON.stringify(industry.capitalStock)),
+            activeSectors: Array.from(industry.activeSectors),
+            activeLaws: Array.from(industry.activeLaws),
+            techMultipliers: { ...industry.techMultipliers },
+            wages: { ...industry.wages },
+            sectorProfits: { ...industry.sectorProfits },
+            sectorRevenue: { ...industry.sectorRevenue },
+            sectorLaborCosts: { ...industry.sectorLaborCosts },
+            sectorInputCosts: { ...industry.sectorInputCosts },
+            sectorUtilization: { ...industry.sectorUtilization },
+            sectorStopReason: { ...industry.sectorStopReason },
+        };
     }
 
     private handleFailedJob(
