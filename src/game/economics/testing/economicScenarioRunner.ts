@@ -308,7 +308,7 @@ export class EconomicScenarioRunner {
         });
 
         // Price snapshot
-        this.healthMetrics.recordPriceSnapshot(input.entityId, input.prices?.prices ?? {}, input.prices?.prices ?? {});
+        this.healthMetrics.recordPriceSnapshot(input.entityId, input.prices?.prices ?? {});
     }
 
     private checkInvariants(result: IndustryTickResult): string | null {

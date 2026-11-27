@@ -7,6 +7,7 @@ import type { Goods } from "../data/Goods.ts";
 import type { Population } from "../data/Population.ts";
 import type { IndustrialSectors } from "../components/Factories.ts";
 import { NON_CUMULATING_GOODS, basePrices } from "../data/Goods.ts";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 
 function sumValues(values: Iterable<number>): number {
 	return [...values].reduce((sum, value) => sum + value, 0);
@@ -124,7 +125,7 @@ function expectInventoryConserved(openingGoods: Goods, result: IndustryTickResul
 		expect(Number.isFinite(actualClosing)).toBe(true);
 		expect(actualClosing).toBeGreaterThanOrEqual(0);
 		expect(Math.abs(actualClosing - expectedClosing)).toBeLessThan(
-			Math.max(1, Math.abs(expectedClosing)) * 1e-6,
+			tolOf(expectedClosing, TOLERANCE.ABS, TOLERANCE.REL),
 		);
 	}
 }
@@ -142,7 +143,7 @@ describe("Integrated accounting — complete tick reconciliation", () => {
 		});
 
 		it("total money conserved with zero-opening household wealth", () => {
-			const { input, result } = createCompleteEconomyInput();
+			const { input } = createCompleteEconomyInput();
 
 			// Zero wealth BEFORE simulating the tick — not after.
 			for (const pop of Object.values(input.population)) {

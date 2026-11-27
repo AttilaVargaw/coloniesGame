@@ -18,7 +18,8 @@ import { processCapital } from "./capitalSystem";
 import { createSectorTree, buildBlackboard } from "../systems/sectorBehaviorTree/sectorTree";
 import { createIndustryTree } from "./industryBehaviorTree/industryTree";
 import { defaultIndustryBlackboard } from "./industryBehaviorTree/industryBT";
-import { computePopulationConsumption, buySectorInputs, pruneMemory, trySetPatchField, computeMarketRatios, distributeSectorInputRevenue, computeMinimumEssentialLabor, allocateLaborTwoStage, ESSENTIAL_SERVICE_SECTORS, nearlyEqual } from "./industryTickHelpers";
+import { computePopulationConsumption, buySectorInputs, pruneMemory, trySetPatchField, computeMarketRatios, distributeSectorInputRevenue, computeMinimumEssentialLabor, allocateLaborTwoStage, ESSENTIAL_SERVICE_SECTORS } from "./industryTickHelpers";
+import { nearlyEqual, TOLERANCE, tolOf } from "@lib/tolerance";
 import { allocateGoods } from "./goodsAllocation";
 import { allocateBudget } from "./budgetAllocation";
 import { allocatePopulationSales, TransactionLedger } from "./transactionLedger";
@@ -331,7 +332,7 @@ function processIndustry(
         const available = population[popType].number;
         if (
             !Number.isFinite(allocated) ||
-            allocated > available + 1e-9
+            allocated > available + TOLERANCE.FLOAT_EPSILON
         ) {
             throw new Error(
                 `Labor over-allocation for ${String(popType)}: ` +
@@ -373,7 +374,7 @@ function processIndustry(
         if (
             !Number.isFinite(actualScale) ||
             actualScale < 0 ||
-            actualScale > 1 + 1e-9
+            actualScale > 1 + TOLERANCE.FLOAT_EPSILON
         ) {
             throw new Error(
                 `Invalid actualScale for ${bid.name}: ${actualScale}`,
@@ -454,7 +455,7 @@ function processIndustry(
     for (const key of GOODS_KEYS) {
         const reported = sumGoodsRequirements[key] ?? 0;
         const reconstructed = reconstructedConsumption[key] ?? 0;
-        if (Math.abs(reported - reconstructed) > 1e-6) {
+        if (Math.abs(reported - reconstructed) > TOLERANCE.ABS) {
             throw new Error(
                 `Consumption reconciliation mismatch for ${key}: ` +
                 `reported=${reported}, reconstructed=${reconstructed}`,
@@ -574,7 +575,7 @@ function processIndustry(
         Object.values(popSalesRevenue).reduce((sum, value) => sum + value, 0)
         + warehouseRevenue;
 
-    if (Math.abs(totalPopulationSpending - totalSalesRevenue) > 1e-6) {
+    if (Math.abs(totalPopulationSpending - totalSalesRevenue) > tolOf(totalPopulationSpending)) {
         throw new Error(
             `Household spending mismatch: spending=${totalPopulationSpending}, ` +
             `sales=${totalSalesRevenue}`,
@@ -585,7 +586,7 @@ function processIndustry(
         const spending = spendingByPop[key] ?? 0;
         const available = (population[key].wealth ?? 0) + (adjustedSalaries[key] ?? 0);
 
-        if (spending > available + 1e-6) {
+        if (spending > available + TOLERANCE.ABS) {
             throw new Error(
                 `Population ${key} exceeded cash budget: ${spending} > ${available}`,
             );
@@ -612,6 +613,9 @@ function processIndustry(
         }
     }
 
+    // Capture available stock for warehouse sales validation BEFORE subtracting them
+    const availableStockForWarehouse = { ...currentGoods };
+
     // Subtract household sales (fulfilled demand + warehouse sales) from currentGoods
     for (const [goodKey, qty] of Object.entries(fulfilledDemandQty)) {
         const key = goodKey as keyof Goods;
@@ -631,10 +635,10 @@ function processIndustry(
     const goodsForCapital: Goods = { ...currentGoods };
     for (const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
         const key = goodKey as keyof Goods;
-        const available = goodsForCapital[key] ?? 0;
+        const available = availableStockForWarehouse[key] ?? 0;
         const sold = qty ?? 0;
 
-        if (!Number.isFinite(sold) || sold < 0 || sold > available + 1e-6) {
+        if (!Number.isFinite(sold) || sold < 0 || sold > available + TOLERANCE.ABS) {
             throw new Error(
                 `Invalid warehouse sale for ${key}: sold=${sold}, available=${available}`,
             );
@@ -650,17 +654,19 @@ function processIndustry(
 
     const totalLaborCosts = Object.values(sectorLaborCosts).reduce((sum, v) => sum + v, 0);
     const calculatedWageBill = Object.values(
-        Object.entries(population).reduce((acc, [key, pop]) => {
+        Object.entries(workingWorkers).reduce((acc, [key, pop]) => {
             acc[key] = (acc[key] ?? 0) + (pop.number * (adjustedSalaries[key as keyof Population] ?? 0));
             return acc;
         }, {} as Record<string, number>)
     ).reduce((sum, v) => sum + v, 0);
-    if (Math.abs(calculatedWageBill - totalLaborCosts) > 1e-6) {
+    if (Math.abs(calculatedWageBill - totalLaborCosts) > tolOf(calculatedWageBill, TOLERANCE.ABS)) {
         throw new Error(
             `Wage bill mismatch for ${entityId}: ` +
             `calculated=${calculatedWageBill}, sector costs=${totalLaborCosts}`,
         );
     }
+
+    const CASH_EPSILON = TOLERANCE.ABS;
 
     for (const name of activeSectors) {
         const laborCost = sectorLaborCosts[name] ?? 0;
@@ -668,12 +674,12 @@ function processIndustry(
             throw new Error(`Invalid labor cost for ${name}: ${laborCost}`);
         }
         newMoney[name] = (newMoney[name] ?? 0) - laborCost;
-        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
+        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -CASH_EPSILON) {
             throw new Error(`Sector money deficit for ${name}: ${newMoney[name]}`);
         }
     }
 
-    const CASH_EPSILON = 1e-6;
+    // const CASH_EPSILON = TOLERANCE.ABS;
 
     for (const [key, pop] of populationEntries) {
         const k = key as keyof Population;
@@ -787,7 +793,7 @@ function processIndustry(
     const finalPopulationCash = Object.values(mortalityAdjustedPopulation)
         .reduce((sum, pop) => sum + (pop.wealth ?? 0), 0);
 
-    if (Math.abs(finalPopulationCash - newHouseholdMoney) > 1e-6) {
+    if (Math.abs(finalPopulationCash - newHouseholdMoney) > tolOf(finalPopulationCash)) {
         throw new Error(
             `Household cash mismatch for ${entityId}: population=${finalPopulationCash}, ` +
             `householdMoney=${newHouseholdMoney}`,
@@ -798,7 +804,7 @@ function processIndustry(
         const actualWealth = mortalityAdjustedPopulation[key].wealth ?? 0;
         const expectedWealth = populationUpdates[key]?.wealth ?? 0;
 
-        if (Math.abs(actualWealth - expectedWealth) > 1e-6) {
+        if (Math.abs(actualWealth - expectedWealth) > TOLERANCE.ABS) {
             throw new Error(
                 `Population wealth mismatch for ${entityId}.${key}: ` +
                 `population=${actualWealth}, update=${expectedWealth}`,
@@ -821,7 +827,7 @@ function processIndustry(
             throw new Error(`Invalid capital cost for ${name}: ${capitalCost}`);
         }
         newMoney[name] = (newMoney[name] ?? 0) - capitalCost;
-        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -1e-6) {
+        if (!Number.isFinite(newMoney[name]) || newMoney[name] < -CASH_EPSILON) {
             throw new Error(`Sector money deficit for ${name}: ${newMoney[name]}`);
         }
     }
@@ -833,7 +839,7 @@ function processIndustry(
     }
 
     for (const [name, balance] of Object.entries(newMoney)) {
-        if (!Number.isFinite(balance) || balance < -1e-6) {
+        if (!Number.isFinite(balance) || balance < -TOLERANCE.ABS) {
             throw new Error(
                 `Invalid closing sector balance for ${entityId}.${name}: ${balance}`,
             );
@@ -859,10 +865,12 @@ function processIndustry(
     }
 
     const colonyGoodsChanges = finalizeGoods(
+        tickStartGoods,
         currentGoods,
         sumGoodsProduction,
         totalGoodsRequirements,
         capitalPurchasesByGood,
+        fulfilledDemandQty,
         mortalityAdjustedPopulation
     );
 
@@ -909,7 +917,7 @@ function processIndustry(
         if (
             !Number.isFinite(expectedClosing) ||
             !Number.isFinite(actualClosing) ||
-            actualClosing < -1e-6 ||
+            actualClosing < -TOLERANCE.ABS ||
             !nearlyEqual(actualClosing, expectedClosing)
         ) {
         }
@@ -1149,7 +1157,7 @@ function processIndustry(
     }
 
     const householdSalesDelta = ledger.getAccountDeltas().get("household_sales") ?? 0;
-    const tolerance = 1e-6;
+    const tolerance = TOLERANCE.ABS;
     if (Math.abs(householdSalesDelta) > tolerance) {
         throw new Error(
             `Household_sales clearing account delta not zero: ${householdSalesDelta}`
@@ -1158,7 +1166,7 @@ function processIndustry(
 
     const verifiedTotalPopulationSpending = Object.values(spendingByPop).reduce((sum, v) => sum + v, 0);
     const verifiedTotalSalesRevenue = Object.values(popSalesRevenue).reduce((sum, v) => sum + v, 0) + warehouseRevenue;
-    if (Math.abs(verifiedTotalPopulationSpending - verifiedTotalSalesRevenue) > tolerance) {
+    if (Math.abs(verifiedTotalPopulationSpending - verifiedTotalSalesRevenue) > tolOf(verifiedTotalPopulationSpending)) {
         throw new Error(
             `Household spending/revenue mismatch: spending=${verifiedTotalPopulationSpending}, revenue=${verifiedTotalSalesRevenue}`
         );
@@ -1291,7 +1299,7 @@ function processIndustry(
                         const purchased = Number(purchasedQty);
                         const consumedQty = Number(consumed[gKey] ?? 0);
                         const refundedQty = purchased - consumedQty;
-                        if (refundedQty > 1e-9) {
+                        if (refundedQty > TOLERANCE.FLOAT_EPSILON) {
                             bySector[sectorName][gKey] = refundedQty;
                         }
                     }
@@ -1310,7 +1318,7 @@ function processIndustry(
                         const purchased = Number(purchasedQty);
                         const consumedQty = Number(consumed[gKey] ?? 0);
                         const refundedQty = purchased - consumedQty;
-                        if (refundedQty > 1e-9) {
+                        if (refundedQty > TOLERANCE.FLOAT_EPSILON) {
                             const price = prices[gKey] ?? 0;
                             sectorRefundAmount += refundedQty * price;
                         }
@@ -1390,24 +1398,29 @@ function calculateMarketRatios(
 }
 
 function finalizeGoods(
+    openingGoods: Goods,
     currentGoods: Goods,
     sumGoodsProduction: Goods,
     totalGoodsRequirements: Goods,
     capitalPurchasesByGood: Partial<Goods>,
+    householdConsumption: Partial<Goods>,
     population: Population
 ): Goods {
-    const epsilon = 1e-9;
-    const finalGoods = { ...currentGoods } as Goods;
+    const epsilon = TOLERANCE.FLOAT_EPSILON;
+    const finalGoods = { ...openingGoods } as Goods;
 
     for (const goodKey of Object.keys(basePrices) as (keyof Goods)[]) {
         const production = sumGoodsProduction[goodKey] ?? 0;
         const totalRequirements = totalGoodsRequirements[goodKey] ?? 0;
         const capitalPurchases = capitalPurchasesByGood[goodKey] ?? 0;
+        const hhConsumption = householdConsumption[goodKey] ?? 0;
+        const opening = openingGoods[goodKey] ?? 0;
 
         for (const [label, value] of [
             ["production", production],
             ["totalRequirements", totalRequirements],
             ["capital purchases", capitalPurchases],
+            ["household consumption", hhConsumption],
         ] as const) {
             if (!Number.isFinite(value) || value < 0) {
                 throw new Error(`Invalid ${label} for ${goodKey}: ${value}`);
@@ -1420,10 +1433,14 @@ function finalizeGoods(
         let closing: number;
 
         if (isNonCumulative) {
-            const sectorConsumption = totalRequirements - capitalPurchases;
-            closing = production - sectorConsumption;
+            // For non-cumulative: production - sectorRequirements - householdConsumption
+            // totalRequirements includes capitalPurchases, so subtract it out
+            const sectorRequirements = totalRequirements - capitalPurchases;
+            closing = production - sectorRequirements - hhConsumption;
         } else {
-            closing = currentGoods[goodKey] + production - capitalPurchases;
+            // For cumulative: opening + production - totalRequirements - householdConsumption
+            // totalRequirements already includes capitalPurchases
+            closing = opening + production - totalRequirements - hhConsumption;
         }
 
         if (!Number.isFinite(closing)) {
@@ -1538,7 +1555,7 @@ function validateTickResult(result: IndustryTickResult): boolean {
     const populationCash = Object.values(result.population)
         .reduce((sum, pop) => sum + pop.wealth, 0);
 
-    if (Math.abs(populationCash - result.householdMoney) > 1e-6) {
+    if (Math.abs(populationCash - result.householdMoney) > tolOf(populationCash)) {
         console.error(
             `[IndustryTick] Household cash does not match population wealth for ${result.entityId}: ` +
             `population=${populationCash}, householdMoney=${result.householdMoney}`,

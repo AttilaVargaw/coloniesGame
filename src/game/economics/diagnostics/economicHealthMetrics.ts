@@ -1,7 +1,7 @@
 import { Goods } from "@game/data/Goods";
 import { Population } from "@game/data/Population";
-import type { IndustrialSectors } from "@game/components/Factories";
 import { basePrices } from "@game/data/Goods";
+import { TOLERANCE } from "@lib/tolerance";
 
 export interface MarketMetricsSnapshot {
     tick: number;
@@ -127,11 +127,11 @@ function safeDivide(numerator: number, denominator: number): number | null {
     return numerator / denominator;
 }
 
-function safeRatio(numerator: number, denominator: number): number | null {
-    const result = safeDivide(numerator, denominator);
-    if (result === null) return null;
-    return Math.max(0, result);
-}
+// function safeRatio(numerator: number, denominator: number): number | null {
+//     const result = safeDivide(numerator, denominator);
+//     if (result === null) return null;
+//     return Math.max(0, result);
+// }
 
 export interface EconomicHealthMetricsConfig {
     rollingWindowTicks: number;
@@ -201,15 +201,15 @@ export class EconomicHealthMetrics {
         this.pruneHistory(this.treasuryHistory);
     }
 
-    recordPriceSnapshot(entityId: string, prices: Partial<Record<keyof Goods, number>>, basePrices: Record<keyof Goods, number>): void {
+    recordPriceSnapshot(entityId: string, prices: Partial<Record<keyof Goods, number>>): void {
         this.initializePriceHistory(entityId);
         const entityPriceHistory = this.priceHistory.get(entityId)!;
         for (const [good, price] of Object.entries(prices) as [keyof Goods, number][]) {
             const history = entityPriceHistory.get(good);
             if (history) {
-                const basePrice = basePrices[good] ?? 1;
-                const floor = basePrice * 0.1;
-                const ceiling = basePrice * 10.0;
+                // const basePrice = basePrices[good] ?? 1;
+                // const floor = basePrice * 0.1;
+                // const ceiling = basePrice * 10.0;
                 history.push(price);
                 if (history.length > this.config.priceVolatilityWindow) {
                     history.shift();
@@ -427,8 +427,8 @@ export class EconomicHealthMetrics {
                 priceChange,
                 priceChangePct,
                 volatility: this.computePriceVolatility(entityId, good),
-                atFloor: Math.abs(currentPrice - floor) < 1e-6,
-                atCeiling: Math.abs(currentPrice - ceiling) < 1e-6,
+                atFloor: Math.abs(currentPrice - floor) < TOLERANCE.ABS,
+                atCeiling: Math.abs(currentPrice - ceiling) < TOLERANCE.ABS,
                 basePrice,
             };
         }

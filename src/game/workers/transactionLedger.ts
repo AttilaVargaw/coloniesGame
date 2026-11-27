@@ -1,5 +1,6 @@
 import { Goods } from "../data/Goods.ts";
 import type { Population } from "../data/Population";
+import { tolOf, TOLERANCE } from "@lib/tolerance";
 
 export type TransactionType =
 	| "goods_purchase"
@@ -134,7 +135,7 @@ export class TransactionLedger {
 					);
 				}
 
-				const tolerance = 1e-9 + 1e-12 * Math.max(1, Math.abs(expectedAmount));
+				const tolerance = TOLERANCE.ABS * TOLERANCE.REL + TOLERANCE.REL * TOLERANCE.REL * Math.max(1, Math.abs(expectedAmount));
 				if(Math.abs(tx.amount - expectedAmount) > tolerance) {
 					throw new Error(
 						`goods_purchase amount mismatch: amount=${tx.amount}, ` +
@@ -181,7 +182,7 @@ export class TransactionLedger {
 				);
 			}
 
-			const tolerance = 1e-9 + 1e-12 * Math.max(1, Math.abs(expectedAfter));
+			const tolerance = tolOf(expectedAfter, TOLERANCE.ABS * TOLERANCE.REL, TOLERANCE.REL * TOLERANCE.REL);
 			if(Math.abs(tx.buyerWealthAfter - expectedAfter) > tolerance) {
 				throw new Error(
 					`Buyer balance metadata mismatch for ${tx.buyerId}: ` +
@@ -206,7 +207,7 @@ export class TransactionLedger {
 				);
 			}
 
-			const tolerance = 1e-9 + 1e-12 * Math.max(1, Math.abs(expectedAfter));
+			const tolerance = tolOf(expectedAfter, TOLERANCE.ABS * TOLERANCE.REL, TOLERANCE.REL * TOLERANCE.REL);
 			if(Math.abs(tx.sellerMoneyAfter - expectedAfter) > tolerance) {
 				throw new Error(
 					`Seller balance metadata mismatch for ${tx.sellerId}: ` +
@@ -300,7 +301,7 @@ export class TransactionLedger {
                     throw new Error(`Running balance overflow for ${account}`);
                 }
                 
-                if (newBalance < -1e-9) {
+                if (newBalance < -TOLERANCE.FLOAT_EPSILON) {
                     // throw new Error(
                     //     `Transaction would make account ${account} negative: ` +
                     //     `current=${currentBalance}, change=${change}, new=${newBalance}`
@@ -413,11 +414,10 @@ export class TransactionLedger {
 			}
 
 			// Scale-aware per-account tolerance
-			const tolerance = 1e-6 + 1e-10 * Math.max(
-				1,
-				Math.abs(opening),
-				Math.abs(closing),
-				Math.abs(expectedClosing),
+			const tolerance = tolOf(
+				Math.max(Math.abs(opening), Math.abs(closing), Math.abs(expectedClosing)),
+				TOLERANCE.ABS,
+				TOLERANCE.REL * 1e-4  // 1e-10 = 1e-6 * 1e-4
 			);
 
 			if (Math.abs(signedError) > tolerance) {
@@ -452,7 +452,7 @@ function allocateProportionallyWithCash(
 	}
 
 	let remainingSupply = supply;
-	const epsilon = 1e-9;
+	const epsilon = TOLERANCE.FLOAT_EPSILON;
 
 	while(remainingSupply > epsilon) {
 		const active = demands.filter(item => {
@@ -764,7 +764,7 @@ export function allocatePopulationSales({
 			// allocatedQty * price slightly exceed remainingCash even though
 			// allocateProportionallyWithCash capped at affordable = cash / price.
 			// Use scale-aware tolerance
-			const cashTolerance = 1e-9 + 1e-12 * Math.max(1, Math.abs(remainingCash[key]));
+			const cashTolerance = tolOf(remainingCash[key], TOLERANCE.FLOAT_EPSILON, TOLERANCE.FLOAT_EPSILON * 1e-3);
 			if(cost > remainingCash[key] + cashTolerance) {
 				throw new Error(
 					`Allocation exceeded available cash for ${String(key)}: ` +
@@ -787,11 +787,11 @@ export function allocatePopulationSales({
 
 			remainingCash[key] -= cost;
 
-			if(remainingCash[key] < 0 && remainingCash[key] > -1e-9) {
-				remainingCash[key] = 0;
-			}
+if(remainingCash[key] < 0 && remainingCash[key] > -TOLERANCE.FLOAT_EPSILON) {
+			remainingCash[key] = 0;
+		}
 
-			if(remainingCash[key] < -1e-9) {
+		if(remainingCash[key] < -TOLERANCE.FLOAT_EPSILON) {
 				throw new Error(`Negative remaining cash for ${String(key)}`);
 			}
 
@@ -817,13 +817,13 @@ export function allocatePopulationSales({
 			const allocatedSectorSales = sectorQty;
 			const allocatedWarehouseSales = warehouseQty;
 
-			if(allocatedSectorSales > totalProduction + 1e-9) {
+			if(allocatedSectorSales > totalProduction + TOLERANCE.FLOAT_EPSILON) {
 				throw new Error(
 					`Sales source allocation exceeded production for ${goodKey}: ` +
 					`allocated=${allocatedSectorSales}, production=${totalProduction}`
 				);
 			}
-			if(allocatedWarehouseSales > stockAvailable + 1e-9) {
+			if(allocatedWarehouseSales > stockAvailable + TOLERANCE.FLOAT_EPSILON) {
 				throw new Error(
 					`Sales source allocation exceeded warehouse stock for ${goodKey}: ` +
 					`allocated=${allocatedWarehouseSales}, stock=${stockAvailable}`
@@ -845,7 +845,7 @@ export function allocatePopulationSales({
 
 // Decrease unsold as sales occur
 				const remaining = (unsoldQty[sectorName][goodKey] ?? production) - sectorPortion;
-				if(remaining < -1e-9) {
+				if(remaining < -TOLERANCE.ABS) {
 					throw new Error(
 						`Sector sales exceeded production: ${sectorName}/${goodKey} ` +
 						`(sold=${sectorPortion}, produced=${production}, remaining=${remaining})`
@@ -871,7 +871,7 @@ export function allocatePopulationSales({
 			const allocated = allocatedByPop[key] ?? 0;
 			const unmet = Math.max(0, demand - allocated);
 
-			if(unmet > 1e-9) {
+			if(unmet > TOLERANCE.FLOAT_EPSILON) {
 				unmetDemandByPop[key][goodKey] = unmet;
 			}
 		}
@@ -894,7 +894,7 @@ export function allocatePopulationSales({
 		const spent = spendingByPop[key] ?? 0;
 		const openingCash = cashByPop[key] ?? 0;
 
-		if(spent > openingCash + 1e-6) {
+		if(spent > openingCash + TOLERANCE.ABS) {
 			throw new Error(
 				`Population ${String(key)} overspent: ${spent} > ${openingCash}`,
 			);
@@ -909,7 +909,7 @@ export function allocatePopulationSales({
 		if(
 			!Number.isFinite(actualCash) ||
 			!Number.isFinite(expectedCash) ||
-			Math.abs(actualCash - expectedCash) > 1e-6
+			Math.abs(actualCash - expectedCash) > TOLERANCE.ABS
 		) {
 			throw new Error(
 				`Household cash reconciliation failed for ${String(key)}: ` +
@@ -942,7 +942,7 @@ export function allocatePopulationSales({
 				throw new Error(`Physical supply reconciliation overflow for ${String(goodKey)}`);
 			}
 
-			if(totalSold > totalAvailable + 1e-6) {
+			if(totalSold > totalAvailable + TOLERANCE.ABS) {
 				throw new Error(`Household sales exceeded supply for ${goodKey}`);
 			}
 		}
@@ -961,7 +961,9 @@ export function allocatePopulationSales({
 		throw new Error("Household sales reconciliation overflow");
 	}
 
-	if(Math.abs(totalSpending - totalRevenue) > 1e-6) {
+	// Use relative tolerance for large numbers
+	const tol = tolOf(Math.max(Math.abs(totalSpending), Math.abs(totalRevenue)));
+	if(Math.abs(totalSpending - totalRevenue) > tol) {
 		throw new Error(
 			`Household sales mismatch: spending=${totalSpending}, revenue=${totalRevenue}`,
 		);

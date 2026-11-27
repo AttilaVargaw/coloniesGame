@@ -1,5 +1,6 @@
 import { chromaParse, chromaMix } from "./colorUtils"
 import { PlanetArchetype } from "./helpers"
+import { buildPerm, Perm, sampleFbm3d, seedFrom } from "./simplexNoise"
 
 function lerp(a: number, b: number, t: number): number {
     return a + (b - a) * t
@@ -42,99 +43,6 @@ const PALETTES = {
 
 const textureSize = 512
 
-function fade(t: number): number {
-    return t * t * t * (t * (t * 6 - 15) + 10)
-}
-
-function grad3(hash: number, x: number, y: number, z: number): number {
-    const h = hash & 15
-    const u = h < 8 ? x : y
-    const v = h < 4 ? y : (h === 12 || h === 14 ? x : z)
-    return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v)
-}
-
-function perlin3d(x: number, y: number, z: number, perm: number[]): number {
-    const xi = Math.floor(x) & 255
-    const yi = Math.floor(y) & 255
-    const zi = Math.floor(z) & 255
-
-    const xf = x - Math.floor(x)
-    const yf = y - Math.floor(y)
-    const zf = z - Math.floor(z)
-
-    const u = fade(xf)
-    const v = fade(yf)
-    const w = fade(zf)
-
-    const aaa = perm[perm[perm[xi] + yi] + zi]
-    const aab = perm[perm[perm[xi] + yi] + zi + 1]
-    const aba = perm[perm[perm[xi] + yi + 1] + zi]
-    const abb = perm[perm[perm[xi] + yi + 1] + zi + 1]
-    const baa = perm[perm[perm[xi + 1] + yi] + zi]
-    const bab = perm[perm[perm[xi + 1] + yi] + zi + 1]
-    const bba = perm[perm[perm[xi + 1] + yi + 1] + zi]
-    const bbb = perm[perm[perm[xi + 1] + yi + 1] + zi + 1]
-
-    const x1 = lerp(grad3(aaa, xf, yf, zf), grad3(baa, xf - 1, yf, zf), u)
-    const x2 = lerp(grad3(aba, xf, yf - 1, zf), grad3(bba, xf - 1, yf - 1, zf), u)
-    const y1 = lerp(x1, x2, v)
-
-    const x3 = lerp(grad3(aab, xf, yf, zf - 1), grad3(bab, xf - 1, yf, zf - 1), u)
-    const x4 = lerp(grad3(abb, xf, yf - 1, zf - 1), grad3(bbb, xf - 1, yf - 1, zf - 1), u)
-    const y2 = lerp(x3, x4, v)
-
-    return lerp(y1, y2, w)
-}
-
-function buildPerm(seed: number): number[] {
-    const p = Array.from({ length: 256 }, (_, i) => i)
-    let s = seed
-    for(let i = 255; i > 0; i--) {
-        s = (s * 16807 + 0) % 2147483647
-        const j = s % (i + 1)
-            ;[p[i], p[j]] = [p[j], p[i]]
-    }
-    return [...p, ...p]
-}
-
-function fbm3d(x: number, y: number, z: number, perm: number[], octaves = 6): number {
-    let value = 0
-    let amplitude = 1
-    let frequency = 1
-    let maxValue = 0
-    for(let i = 0; i < octaves; i++) {
-        value += perlin3d(x * frequency, y * frequency, z * frequency, perm) * amplitude
-        maxValue += amplitude
-        amplitude *= 0.5
-        frequency *= 2
-    }
-    return value / maxValue
-}
-
-function sampleFbm3d(x: number, y: number, z: number, perm: number[], warp = 0.35, octaves = 5): number {
-    const qx = fbm3d(x + 1.7, y + 9.2, z + 2.3, perm, octaves)
-    const qy = fbm3d(x + 8.3, y + 2.8, z + 7.1, perm, octaves)
-    return fbm3d(x + warp * qx, y + warp * qy, z + warp * 0.3 * (qx + qy), perm, octaves)
-}
-
-function seedFrom(base: string, archetype: string, extra?: string): number {
-    let h = 0
-    for(let i = 0; i < base.length; i++) {
-        h = ((h << 5) - h + base.charCodeAt(i)) | 0
-
-    }
-    for(let i = 0; i < archetype.length; i++) {
-        h = ((h << 5) - h + archetype.charCodeAt(i)) | 0
-    }
-    if(extra) {
-        for(let i = 0; i < extra.length; i++) {
-            h = ((h << 5) - h + extra.charCodeAt(i)) | 0
-        }
-    }
-
-    return Math.abs(h) || 1
-}
-
 function uvToSpherePoint(u: number, v: number): [number, number, number] {
     const phi = (u - 0.5) * 2 * Math.PI
     const theta = (v - 0.5) * Math.PI
@@ -154,7 +62,7 @@ const noiseScale = 4
 
 function computeEarthLikeElevation(
     sx: number, sy: number, sz: number,
-    perm: number[],
+    perm: Perm,
 ): number {
     const continental = sampleFbm3d(sx * noiseScale * 0.3, sy * noiseScale * 0.3, sz * noiseScale * 0.3, perm, 0.35, 5)
     const detail = sampleFbm3d(sx * noiseScale * 1.6, sy * noiseScale * 1.6, sz * noiseScale * 1.6, perm, 0.45, 3)
@@ -163,7 +71,7 @@ function computeEarthLikeElevation(
     return elevation
 }
 
-type PixelProcessor = (x: number, y: number, sx: number, sy: number, sz: number, data: Uint8ClampedArray, perm: number[]) => void
+type PixelProcessor = (x: number, y: number, sx: number, sy: number, sz: number, data: Uint8ClampedArray, perm: Perm) => void
 
 interface TextureResult {
     canvas: HTMLCanvasElement | OffscreenCanvas
@@ -171,7 +79,7 @@ interface TextureResult {
     data: Uint8ClampedArray
     imageData: ImageData
     size: number
-    perm: number[]
+    perm: Perm
 }
 
 function generateTexture(

@@ -6,6 +6,7 @@ import type { IndustryTickResult } from "../workers/IndustryTickResult.ts";
 import type { Population } from "../data/Population.ts";
 import type { Goods } from "../data/Goods.ts";
 import { NON_CUMULATING_GOODS } from "../data/Goods.ts";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 import type { IndustrialSectors } from "../components/Factories.ts";
 
 // Minimum viable sectors for non-cumulative goods validation
@@ -283,7 +284,7 @@ function assertInventoryConserved(
 		expect(actualClosing, `${label}: ${goodKey} negative`).toBeGreaterThanOrEqual(
 			0,
 		);
-		const tolerance = Math.max(1, Math.abs(expectedClosing)) * 1e-6;
+		const tolerance = tolOf(expectedClosing, TOLERANCE.ABS, TOLERANCE.REL);
 		expect(
 			Math.abs(actualClosing - expectedClosing),
 			`${label}: ${goodKey} inventory mismatch: opening=${opening}, production=${production}, inputs=${inputsConsumed}, capital=${capitalPurchases}, expected=${expectedClosing}, actual=${actualClosing}`,

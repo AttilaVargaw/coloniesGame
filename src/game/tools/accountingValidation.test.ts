@@ -7,6 +7,7 @@ import type { Goods } from "../data/Goods.ts";
 import type { Population } from "../data/Population.ts";
 import type { IndustrialSectors } from "../components/Factories";
 import { NON_CUMULATING_GOODS } from "../data/Goods.ts";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 
 function sumValues(values: Iterable<number>): number {
     return [...values].reduce((sum, value) => sum + value, 0);
@@ -112,7 +113,7 @@ function expectCumulativeInventoryConserved(
         expect(production).toBeGreaterThanOrEqual(0);
         expect(Number.isFinite(inputsConsumed)).toBe(true);
         expect(inputsConsumed).toBeGreaterThanOrEqual(0);
-        expect(inputsConsumed).toBeLessThanOrEqual(opening + production + 1e-6);
+        expect(inputsConsumed).toBeLessThanOrEqual(opening + production + TOLERANCE.ABS);
         expect(Number.isFinite(householdSales)).toBe(true);
         expect(householdSales).toBeGreaterThanOrEqual(0);
         expect(Number.isFinite(capitalPurchases)).toBe(true);
@@ -121,7 +122,7 @@ function expectCumulativeInventoryConserved(
         const expectedClosing =
             opening + production - inputsConsumed - householdSales - capitalPurchases;
 
-        const tolerance = Math.max(1, Math.abs(expectedClosing)) * 1e-6;
+        const tolerance = tolOf(expectedClosing, TOLERANCE.ABS, TOLERANCE.REL);
         expect(Math.abs(result.goods[goodKey] - expectedClosing)).toBeLessThan(tolerance);
         expect(result.goods[goodKey]).toBeGreaterThanOrEqual(0);
         expect(Number.isFinite(result.goods[goodKey])).toBe(true);
@@ -145,7 +146,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
 
             const openingGoods = { ...input.goods };
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             expectCumulativeInventoryConserved(openingGoods, result);
         });
@@ -162,12 +163,9 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
             input.goods.energy = 1000;
 
-            const openingGoods = { ...input.goods };
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             const energyProduction = result.accounting.sectorProductionByGood?.energy ?? 0;
-            const energyConsumed = result.accounting.sectorInputsConsumedByGood?.energy ?? 0;
-            const energyCapital = result.accounting.capitalPurchasesByGood?.energy ?? 0;
 
             expect(energyProduction).toBeGreaterThan(0);
             expect(result.goods.energy).toBeGreaterThanOrEqual(0);
@@ -184,11 +182,9 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const openingGoods = { ...input.goods };
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             const envProduction = result.accounting.sectorProductionByGood?.environmentFactor ?? 0;
-            const envConsumed = result.accounting.sectorInputsConsumedByGood?.environmentFactor ?? 0;
 
             expect(envProduction).toBeGreaterThan(0);
             expect(result.goods.environmentFactor).toBeGreaterThanOrEqual(0);
@@ -210,10 +206,10 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
 
             const openingMoney = sumValues(Object.values(input.money)) + input.colonyTreasury;
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
             const closingMoney = sumValues(Object.values(result.money)) + result.colonyTreasury;
 
-            const tolerance = Math.max(1000, Math.abs(openingMoney) * 1e-9);
+            const tolerance = tolOf(openingMoney, 1000, TOLERANCE.REL);
             expect(Math.abs(closingMoney - openingMoney)).toBeLessThan(tolerance);
         });
 
@@ -231,14 +227,15 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
 
             const openingSectorMoney = sumValues(Object.values(input.money));
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             // Use relative tolerance for large values
-            const tolerance = Math.max(1000, Math.abs(openingSectorMoney) * 1e-9);
+            const tolerance = tolOf(openingSectorMoney, 1000, TOLERANCE.REL);
             expect(Math.abs(closingTotalMoney(result) - openingSectorMoney)).toBeLessThan(tolerance);
         });
 
         it("household wealth reconciles: opening + wages - spending = closing", () => {
+            const state = createSimState();
             const input = createCompleteEconomyConfig({
                 populationSize: 100_000,
                 starterMoneyPerSector: 1_000_000_000,
@@ -254,7 +251,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
                     ([key, pop]) => [key, pop.wealth ?? 0],
                 ),
             );
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             for (const popKey of Object.keys(input.population) as (keyof Population)[]) {
                 const openingWealth = openingWealthByPop[popKey] ?? 0;
@@ -281,7 +278,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
             input.goods.environmentFactor = 5000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             for (const sectorName of Object.keys(result.accounting.sectorInputsPurchasedBySector ?? {})) {
                 const purchases = result.accounting.sectorInputsPurchasedBySector?.[sectorName] ?? {};
@@ -313,7 +310,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             for (const goodKey of Object.keys(result.accounting.returnedInputsByGood ?? {})) {
                 const returned = result.accounting.returnedInputsByGood?.[goodKey as keyof Goods] ?? 0;
@@ -343,7 +340,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             // Some sectors should return water
             const returnedWater = result.accounting.returnedInputsByGood?.water ?? 0;
@@ -382,11 +379,11 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
 
             let result: IndustryTickResult | null = null;
             for (let tick = 0; tick < 5; tick++) {
-                result = simulateTick(input, createSimState());
+                result = simulateTick(input, state);
 
                 // Money conserved each tick
                 const tickClosingMoney = closingTotalMoney(result);
-                const tolerance = Math.max(1000, Math.abs(prevMoney) * 1e-9);
+                const tolerance = tolOf(prevMoney, 1000, TOLERANCE.REL);
                 expect(Math.abs(tickClosingMoney - prevMoney)).toBeLessThan(tolerance);
                 prevMoney = tickClosingMoney;
 
@@ -433,11 +430,11 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
 
             let result: IndustryTickResult | null = null;
             for (let tick = 0; tick < 10; tick++) {
-                result = simulateTick(input, createSimState());
+                result = simulateTick(input, state);
 
                 // Money conserved each tick
                 const tickClosingMoney = closingTotalMoney(result);
-                const tolerance = Math.max(5000, Math.abs(prevMoney) * 1e-9);
+                const tolerance = tolOf(prevMoney, 5000, TOLERANCE.REL);
                 expect(Math.abs(tickClosingMoney - prevMoney)).toBeLessThan(tolerance);
                 prevMoney = tickClosingMoney;
 
@@ -492,11 +489,10 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             // Provide energy in opening goods so sectors can consume it, but have NO energy-producing sectors
             input.goods.energy = 10000;
 
-            const state2 = createSimState();
             // With the fix matching worker pipeline, non-cumulative goods with
             // requirements > production are clamped to 0 instead of throwing.
             // This allows cascade failures to propagate naturally.
-            const result = simulateTick(input, state2);
+            const result = simulateTick(input, state);
             expect(result).not.toBeNull();
             
             // Non-cumulative goods with no production should be 0 after consumption
@@ -524,13 +520,13 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             const envProduction = result.accounting.sectorProductionByGood?.environmentFactor ?? 0;
             const envConsumed = result.accounting.sectorInputsConsumedByGood?.environmentFactor ?? 0;
 
             // If production == consumption, closing should be 0 (or close to it)
-            if (Math.abs(envProduction - (result.accounting.sectorInputsConsumedByGood?.environmentFactor ?? 0)) < 1e-6) {
+            if (Math.abs(envProduction - envConsumed) < TOLERANCE.ABS) {
                 expect(result.goods.environmentFactor).toBeCloseTo(0, 1);
             }
         });
@@ -547,7 +543,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.energy = 1000;
             input.goods.militaryEquipment = 100; // bootstrap for defense sector
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             const envProduction = result.accounting.sectorProductionByGood?.environmentFactor ?? 0;
             const envConsumed = result.accounting.sectorInputsConsumedByGood?.environmentFactor ?? 0;
@@ -561,6 +557,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
 
     describe("Stored goods retain inventory when no production", () => {
         it("stored goods retain inventory when no production or consumption", () => {
+            const state = createSimState();
             const input = createCompleteEconomyConfig({
                 populationSize: 100_000,
                 starterMoneyPerSector: 1_000_000_000,
@@ -574,7 +571,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.fissionMaterial = 5000;
 
             const openingGoods = { ...input.goods };
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             // These goods should remain unchanged (no sector produces or consumes them)
             expect(result.goods.tylium).toBeCloseTo(openingGoods.tylium, 1);
@@ -584,6 +581,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
 
     describe("Environmental index semantics", () => {
         it("environmentFactor follows non-cumulative flow semantics", () => {
+            const state = createSimState();
             const input = createCompleteEconomyConfig({
                 populationSize: 100_000,
                 starterMoneyPerSector: 1_000_000_000,
@@ -593,7 +591,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             const envProduction = result.accounting.sectorProductionByGood?.environmentFactor ?? 0;
             const envConsumed = result.accounting.sectorInputsConsumedByGood?.environmentFactor ?? 0;
@@ -607,6 +605,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
 
     describe("Sector-level accounting invariants", () => {
         it("sector profits = revenue - labor - inputs", () => {
+            const state = createSimState();
             const input = createCompleteEconomyConfig({
                 populationSize: 100_000,
                 starterMoneyPerSector: 1_000_000_000,
@@ -618,7 +617,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             for (const sectorName of Object.keys(result.sectorProfits)) {
                 const profit = result.sectorProfits[sectorName] ?? 0;
@@ -631,6 +630,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
         });
 
         it("sector utilization equals actualScale", () => {
+            const state = createSimState();
             const input = createCompleteEconomyConfig({
                 populationSize: 100_000,
                 starterMoneyPerSector: 1_000_000_000,
@@ -641,7 +641,7 @@ describe("Focused Accounting Test Suite — Valid Production Fixtures", () => {
             input.goods.environmentFactor = 5000;
             input.goods.energy = 1000;
 
-            const result = simulateTick(input, createSimState());
+            const result = simulateTick(input, state);
 
             for (const sectorName of Object.keys(result.sectorUtilization)) {
                 const utilization = result.sectorUtilization[sectorName] ?? 0;

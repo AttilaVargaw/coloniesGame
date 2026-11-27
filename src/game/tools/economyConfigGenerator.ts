@@ -18,6 +18,7 @@ import {
 	ESSENTIAL_SERVICE_SECTORS,
 	type PurchaseProvenance,
 } from "../workers/industryTickHelpers.ts";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 import { allocatePopulationSales } from "../workers/transactionLedger.ts";
 import { processCapital } from "../workers/capitalSystem.ts";
 import { buildAdjustedSalaries, updateWageMemory } from "../workers/wageSystem.ts";
@@ -127,7 +128,7 @@ function validateSectorMoney(
 ): void {
 	for(const name of activeSectors) {
 		const balance = newMoney[name] ?? 0;
-		if(!Number.isFinite(balance) || balance < -1e-6) {
+		if(!Number.isFinite(balance) || balance < -TOLERANCE.ABS) {
 			throw new Error(
 				`Invalid sector cash balance for ${entityId}.${name}: ${balance}`,
 			);
@@ -141,7 +142,7 @@ function validateSectorMoney(
  */
 function subtractChecked(current: number, amount: number, good: keyof Goods): number {
 	const result = current - amount;
-	if(!Number.isFinite(result) || result < -1e-6) {
+	if(!Number.isFinite(result) || result < -TOLERANCE.ABS) {
 		throw new Error(
 			`Inventory deficit for ${good}: opening=${current}, consumed=${amount}`,
 		);
@@ -338,7 +339,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 	// This ensures households get priority access to goods up to their desired consumption.
 	// Use desired consumption as the reservation upper bound (actual fulfilled <= desired).
 	const goodsForSectors: Goods = { ...goods };
-	for(const [goodKey, amount] of Object.entries(desiredConsumptionByPop)) {
+	for(const goodKey of Object.keys(desiredConsumptionByPop)) {
 		const gKey = goodKey as keyof Goods;
 		const totalDesired = Object.values(desiredConsumptionByPop)
 			.reduce((sum, d) => sum + (d[gKey] ?? 0), 0);
@@ -654,7 +655,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 		const actualIncome = wagesByPop[k] ?? 0;
 		const actualSpending = spendingByPop[k] ?? 0;
 		const targetWealth = (pop.wealth ?? 0) + actualIncome - actualSpending;
-		if(!Number.isFinite(targetWealth) || targetWealth < -1e-6) {
+		if(!Number.isFinite(targetWealth) || targetWealth < -TOLERANCE.ABS) {
 			throw new Error(
 				`Invalid household wealth for ${k}: ${targetWealth}`,
 			);
@@ -697,7 +698,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 	// Wage reconciliation: calculated wages from employment must equal sector labor costs.
 	// This is a core financial invariant — fail hard, not a silent warning.
 	const calculatedWageBill = Object.values(wagesByPop).reduce((sum, v) => sum + v, 0);
-	const wageTolerance = Math.max(1e-6, Math.max(calculatedWageBill, totalLaborCosts) * 1e-9);
+	const wageTolerance = tolOf(Math.max(calculatedWageBill, totalLaborCosts), TOLERANCE.ABS, TOLERANCE.REL);
 	if(
 		!Number.isFinite(calculatedWageBill) ||
 		!Number.isFinite(totalLaborCosts) ||
@@ -728,7 +729,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 	const purchasedBySector = finalPurchasedBySector;
 	const returnedGoods: Partial<Goods> = {};
 	const refundBySector: Record<string, number> = {};
-	const EPSILON = 1e-6;
+	const EPSILON = TOLERANCE.ABS;
 
 	for(const sectorName of Object.keys(purchasedBySector)) {
 		const purchases = purchasedBySector[sectorName] ?? {};
@@ -779,7 +780,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 
 		// Validate that actualCost matches reported cost within tolerance
 		const reportedCost = sectorInputCosts[sectorName] ?? 0;
-		const tolerance = Math.max(EPSILON, purchaseCost * 1e-9);
+		const tolerance = tolOf(purchaseCost, TOLERANCE.ABS, TOLERANCE.REL);
 
 		if(Math.abs(actualCost - reportedCost) > tolerance) {
 			throw new Error(
@@ -839,7 +840,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 	for(const [goodKey, qty] of Object.entries(warehouseSalesQty)) {
 		const key = goodKey as keyof Goods;
 		goodsForCapital[key] = (goodsForCapital[key] ?? 0) - (qty ?? 0);
-		if(goodsForCapital[key] < -1e-6) {
+		if(goodsForCapital[key] < -TOLERANCE.ABS) {
 			throw new Error(
 				`Household warehouse sales exceed stock of ${key}: ` +
 				`available=${finalGoodsAfterPurchase[key] ?? 0}, sold=${qty ?? 0}`,
@@ -902,7 +903,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 		const after = remainingGoods[goodKey] ?? 0;
 		const removed = before - after;
 		// Allow tiny floating-point increase (relative tolerance)
-		const tolerance = Math.max(1e-6, before * 1e-9);
+		const tolerance = tolOf(before, TOLERANCE.ABS, TOLERANCE.REL);
 		if(removed < -tolerance) {
 			throw new Error(
 				`Capital processing increased inventory of ${goodKey}: ` +
@@ -949,7 +950,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 	// negative wealth indicates an allocator bug.
 	for(const [key, pop] of Object.entries(updatedPopulation)) {
 		const popKey = key as keyof Population;
-		if(!Number.isFinite(pop.wealth) || pop.wealth < -1e-6) {
+		if(!Number.isFinite(pop.wealth) || pop.wealth < -TOLERANCE.ABS) {
 			throw new Error(
 				`Invalid household wealth for ${popKey}: ${pop.wealth}`,
 			);
@@ -1121,7 +1122,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 						const purchased = Number(purchasedQty);
 						const consumedQty = Number(consumed[gKey] ?? 0);
 						const refunded = purchased - consumedQty;
-						if(refunded > 1e-9) {
+						if(refunded > TOLERANCE.FLOAT_EPSILON) {
 							bySector[sectorName][gKey] = refunded;
 						}
 					}
@@ -1140,7 +1141,7 @@ export function simulateTick(input: IndustryTickInput, state: SimState): Industr
 						const purchased = Number(purchasedQty);
 						const consumedQty = Number(consumed[gKey] ?? 0);
 						const refunded = purchased - consumedQty;
-						if(refunded > 1e-9) {
+						if(refunded > TOLERANCE.FLOAT_EPSILON) {
 							const price = prices[gKey] ?? 0;
 							sectorRefundAmount += refunded * price;
 						}

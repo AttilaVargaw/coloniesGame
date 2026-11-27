@@ -7,6 +7,7 @@ import type { Goods } from "../data/Goods.ts";
 import type { Population } from "../data/Population.ts";
 import { NON_CUMULATING_GOODS } from "../data/Goods.ts";
 import { IndustrialSectors } from "../components/Factories.ts";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 
 // Complete sector set that provides full supply chain for non-cumulative goods
 const COMPLETE_SECTORS = [
@@ -149,7 +150,7 @@ function expectCumulativeInventoryConserved(
         const expectedClosing =
             opening + production - inputsConsumed - householdSales - capitalPurchases;
 
-        const tolerance = Math.max(1, Math.abs(expectedClosing)) * 1e-6;
+        const tolerance = tolOf(expectedClosing, TOLERANCE.ABS, TOLERANCE.REL);
         expect(Math.abs(result.goods[goodKey] - expectedClosing)).toBeLessThan(tolerance);
         expect(result.goods[goodKey]).toBeGreaterThanOrEqual(0);
         expect(Number.isFinite(result.goods[goodKey])).toBe(true);
@@ -667,7 +668,7 @@ const state = createSimState();
             const expectedClosing =
                 opening + production - inputsConsumed - householdSales - capitalPurchases;
 
-            const tolerance = Math.max(1, Math.abs(expectedClosing)) * 1e-6;
+const tolerance = tolOf(expectedClosing, TOLERANCE.ABS, TOLERANCE.REL);
             expect(Math.abs(result.goods[goodKey] - expectedClosing)).toBeLessThan(tolerance);
             expect(result.goods[goodKey]).toBeGreaterThanOrEqual(0);
         }
@@ -963,7 +964,6 @@ it("sector purchases more than it consumes — unused stock and cash are returne
 
         // Farm should purchase water but consume less than available
         const purchased = result.accounting.sectorInputsPurchasedBySector?.farm?.water ?? 0;
-        const consumed = result.accounting.sectorInputsConsumedBySector?.farm?.water ?? 0;
 
         expect(purchased).toBeGreaterThan(0);
         // Unused inputs should be returned to colony inventory

@@ -6,6 +6,7 @@ import { createEmptyWarehouse } from "../factories/createStarterWarehouse";
 import type { IndustrialSectors } from "../components/Factories";
 import type { IndustryTickResult } from "./IndustryTickResult";
 import type { SectorBid } from "./SectorBid";
+import { TOLERANCE, tolOf } from "@lib/tolerance";
 
 /**
  * Scale-aware equality check for aggregate reconciliations.
@@ -20,8 +21,8 @@ import type { SectorBid } from "./SectorBid";
 export function nearlyEqual(
     actual: number,
     expected: number,
-    absTol: number = 1e-6,
-    relTol: number = 1e-9
+    absTol: number = TOLERANCE.ABS,
+    relTol: number = TOLERANCE.REL
 ): boolean {
     if (!Number.isFinite(actual) || !Number.isFinite(expected)) {
         return false;
@@ -326,7 +327,7 @@ export function buySectorInputs(
                 }
                 total += qty;
             }
-            const tolerance = Math.max(1e-9, 1e-10 * Math.max(1, inventory));
+            const tolerance = tolOf(inventory, TOLERANCE.FLOAT_EPSILON, TOLERANCE.FLOAT_EPSILON * 1e-1);
             if (Math.abs(total - inventory) > tolerance) {
                 throw new Error(
                     `Warehouse provenance mismatch for ${String(key)}: composition=${total}, inventory=${inventory}`
@@ -364,7 +365,7 @@ export function buySectorInputs(
             throw new Error(`Invalid cash balance for ${sectorName}`);
         }
 
-        if(!Number.isFinite(bid.actualScale) || bid.actualScale < 0 || bid.actualScale > 1 + 1e-9) {
+        if(!Number.isFinite(bid.actualScale) || bid.actualScale < 0 || bid.actualScale > 1 + TOLERANCE.FLOAT_EPSILON) {
             throw new Error(`Invalid actualScale for ${sectorName}: ${bid.actualScale}`);
         }
 
@@ -432,7 +433,7 @@ export function buySectorInputs(
             // Correct only floating-point overshoot; throw on material overspending.
             if(cost > sectorMoney) {
                 const excess = cost - sectorMoney;
-                const tolerance = 1e-9 * Math.max(1, sectorMoney);
+                const tolerance = tolOf(sectorMoney, TOLERANCE.FLOAT_EPSILON, TOLERANCE.FLOAT_EPSILON);
 
                 if(excess > tolerance) {
                     throw new Error(`${sectorName} cannot afford ${goodName}`);
@@ -609,10 +610,7 @@ export function reconcileSectorInputs(
 			}
 
 			// Scale-aware tolerance
-			const tolerance = Math.max(
-				1e-9,
-				1e-10 * Math.max(1, purchased, used),
-			);
+			const tolerance = tolOf(Math.max(purchased, used), TOLERANCE.FLOAT_EPSILON, TOLERANCE.FLOAT_EPSILON * 1e-1);
 
 			if (used > purchased + tolerance) {
 				throw new Error(
@@ -721,7 +719,7 @@ export function computeColonyGoodsDelta(
 				throw new Error(`Invalid production quantity for ${name}/${key}`);
 			}
 
-			if(sectorResult.productionRatio === 0 && qty > 1e-9) {
+			if(sectorResult.productionRatio === 0 && qty > TOLERANCE.FLOAT_EPSILON) {
 				throw new Error(`Sector ${name} produced goods at zero production scale`);
 			}
 
@@ -899,7 +897,7 @@ export function distributeSectorInputRevenue(
 			}
 
 			// Scale-aware tolerance
-			const tolerance = Math.max(1e-9, 1e-10 * Math.max(1, totalPurchased, consumed));
+			const tolerance = tolOf(Math.max(totalPurchased, consumed), TOLERANCE.FLOAT_EPSILON, TOLERANCE.FLOAT_EPSILON * 1e-1);
 			if (consumed > totalPurchased + tolerance) {
 				throw new Error(`Consumption exceeds provenance for ${consumingSector}/${key}: consumed=${consumed}, provenance=${totalPurchased}`);
 			}
@@ -922,7 +920,7 @@ export function distributeSectorInputRevenue(
 		}
 
 		// Per-sector reconciliation
-		const sectorTolerance = Math.max(1e-6, 1e-9 * Math.max(1, inputCost, expectedCost));
+		const sectorTolerance = tolOf(Math.max(inputCost, expectedCost), TOLERANCE.ABS, TOLERANCE.REL);
 		if (Math.abs(expectedCost - inputCost) > sectorTolerance) {
 			throw new Error(`Sector cost mismatch for ${consumingSector}: expected=${expectedCost}, recorded=${inputCost}`);
 		}
@@ -931,7 +929,7 @@ export function distributeSectorInputRevenue(
 	// Global reconciliation
 	const totalDistributedRevenue = Object.values(sectorRevenue).reduce((sum, v) => sum + v, 0) + treasuryRevenue;
 	const totalInputCosts = Object.values(sectorInputCosts).reduce((sum, v) => sum + v, 0);
-	const globalTolerance = Math.max(1e-6, 1e-9 * Math.max(1, totalDistributedRevenue, totalInputCosts));
+	const globalTolerance = tolOf(Math.max(totalDistributedRevenue, totalInputCosts), TOLERANCE.ABS, TOLERANCE.REL);
 	
 	if (Math.abs(totalDistributedRevenue - totalInputCosts) > globalTolerance) {
 		throw new Error(
@@ -1059,7 +1057,7 @@ export function allocateLaborTwoStage(
 	}>,
 	minimumEssentialLabor: Record<string, Partial<Record<keyof Population, number>>>
 ): { allocation: Record<string, Partial<Record<keyof Population, number>>>; unmetDemand: Record<string, Partial<Record<keyof Population, number>>> } {
-	const EPSILON = 1e-9;
+	const EPSILON = TOLERANCE.FLOAT_EPSILON;
 	const allocation: Record<string, Partial<Record<keyof Population, number>>> = {};
 	const unmetDemand: Record<string, Partial<Record<keyof Population, number>>> = {};
 

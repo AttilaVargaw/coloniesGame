@@ -402,11 +402,11 @@ describe("EconomicHealthMetrics", () => {
             };
 
             // Simulate price history: 30 -> 32 -> 31 -> 33 -> 32
-            metrics.recordPriceSnapshot("colony1", { food: 30 }, basePrices);
-            metrics.recordPriceSnapshot("colony1", { food: 32 }, basePrices);
-            metrics.recordPriceSnapshot("colony1", { food: 31 }, basePrices);
-            metrics.recordPriceSnapshot("colony1", { food: 33 }, basePrices);
-            metrics.recordPriceSnapshot("colony1", { food: 32 }, basePrices);
+            metrics.recordPriceSnapshot("colony1", { food: 30 });
+            metrics.recordPriceSnapshot("colony1", { food: 32 });
+            metrics.recordPriceSnapshot("colony1", { food: 31 });
+            metrics.recordPriceSnapshot("colony1", { food: 33 });
+            metrics.recordPriceSnapshot("colony1", { food: 32 });
 
             const volatility = metrics.computePriceVolatility("colony1", "food");
             expect(volatility).not.toBeNull();
@@ -414,8 +414,7 @@ describe("EconomicHealthMetrics", () => {
         });
 
         it("returns null for insufficient history", () => {
-            const basePrices: Record<keyof Goods, number> = { food: 30 } as Record<keyof Goods, number>;
-            metrics.recordPriceSnapshot("colony1", { food: 30 }, basePrices);
+            metrics.recordPriceSnapshot("colony1", { food: 30 });
 
             const volatility = metrics.computePriceVolatility("colony1", "food");
             expect(volatility).toBeNull();
@@ -466,13 +465,13 @@ describe("EconomicHealthMetrics", () => {
             }));
 
             // Price at floor (0.1 * 30 = 3)
-            metrics.recordPriceSnapshot("colony1", { food: 3 }, basePrices);
+            metrics.recordPriceSnapshot("colony1", { food: 3 });
             const snapshot = metrics.getLatestSnapshot("colony1");
             expect(snapshot?.prices.byGood.food?.atFloor).toBe(true);
             expect(snapshot?.prices.byGood.food?.atCeiling).toBe(false);
 
             // Price at ceiling (10 * 30 = 300)
-            metrics.recordPriceSnapshot("colony1", { food: 300 }, basePrices);
+            metrics.recordPriceSnapshot("colony1", { food: 300 });
             const snapshot2 = metrics.getLatestSnapshot("colony1");
             expect(snapshot2?.prices.byGood.food?.atFloor).toBe(false);
             expect(snapshot2?.prices.byGood.food?.atCeiling).toBe(true);

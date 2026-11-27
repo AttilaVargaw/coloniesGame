@@ -53,7 +53,7 @@ export class EconomicDiagnosticsSystem extends System {
 
         // Record price snapshot
         const prices = this.extractPrices(metrics);
-        health.recordPriceSnapshot(entityId, prices, basePrices);
+        health.recordPriceSnapshot(entityId, prices);
 
         // Record industry metrics
         const industryMetrics = this.createIndustryMetrics(tick, metrics);
