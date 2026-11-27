@@ -806,16 +806,18 @@ export function computeMarketRatios<TKey extends string | number>(
 
 	return ratios;
 }
+import { RecordPatch } from "./IndustryTickPatch";
+
 export function trySetPatchField<T extends Record<string, any>>(
-    patch: Record<string, T>,
+    patch: Record<string, RecordPatch<T> | undefined>,
     field: string,
     lastVal: T | undefined,
     newVal: T,
-    diffFn: (a: T | undefined, b: T) => Partial<T> | null | undefined
+    diffFn: (a: T | undefined, b: T) => RecordPatch<T> | null | undefined
 ): boolean {
     const diff = diffFn(lastVal, newVal);
-    if (diff && Object.keys(diff).length > 0) {
-        patch[field] = { ...(lastVal ?? {}), ...diff } as T;
+    if (diff && (Object.keys(diff.updates).length > 0 || diff.deletedKeys.length > 0)) {
+        patch[field] = diff;
         return true;
     }
     return false;

@@ -64,7 +64,10 @@ export class DeterminismHarness {
         // System A - Diagnostics OFF
         (this.systemA as any).workerPool = {
             start: vi.fn(),
-            tick: vi.fn((industries: any[]) => this.fakePoolA.tick(industries)),
+            tick: vi.fn((industries: any[]) => {
+                console.log(`[mock workerPool.tick] System A scheduling ${industries.length} industries: ${industries.map(i => `${i.entityId}:${i.tick}`).join(', ')}`);
+                this.fakePoolA.tick(industries);
+            }),
             terminate: vi.fn(),
         };
         this.fakePoolA.setCallbacks({
@@ -79,7 +82,10 @@ export class DeterminismHarness {
         // System B - Diagnostics ON
         (this.systemB as any).workerPool = {
             start: vi.fn(),
-            tick: vi.fn((industries: any[]) => this.fakePoolB.tick(industries)),
+            tick: vi.fn((industries: any[]) => {
+                console.log(`[mock workerPool.tick] System B scheduling ${industries.length} industries: ${industries.map(i => `${i.entityId}:${i.tick}`).join(', ')}`);
+                this.fakePoolB.tick(industries);
+            }),
             terminate: vi.fn(),
         };
         this.fakePoolB.setCallbacks({
@@ -104,22 +110,30 @@ export class DeterminismHarness {
             // Advance System A
             this.systemA.onDayPassed();
             // Complete System A's jobs immediately
-            this.completeJobsForSystem(this.fakePoolA);
+            this.completeJobsForTickInternal(this.fakePoolA, (this.systemA as any).tickCounter);
             
             // Advance System B
             this.systemB.onDayPassed();
             // Complete System B's jobs immediately
-            this.completeJobsForSystem(this.fakePoolB);
+            this.completeJobsForTickInternal(this.fakePoolB, (this.systemB as any).tickCounter);
         }
     }
 
-    private completeJobsForSystem(fakePool: FakeIndustryWorkerPool) {
-        // Complete all pending batches, including any recursively scheduled during callbacks
+    private completeJobsForTickInternal(fakePool: FakeIndustryWorkerPool, tick: number) {
+        console.log(`[completeJobsForTickInternal] ENTERED tick=${tick}`);
+        // Complete all batches up to the current tick to handle retries
+        let iteration = 0;
         while (true) {
-            const batchIds = fakePool.getPendingBatchIds();
+            iteration++;
+            const batchIds = fakePool.getPendingBatchIdsUpToTick(tick);
+            console.log(`[completeJobsForTickInternal] iteration=${iteration}, tick=${tick}, batchIdsUpToTick=${batchIds.length}, allPending=${fakePool.getPendingBatchIds().length}, pendingDetails=${fakePool.getPendingBatchIds().map(id => { const b = (fakePool as any).pendingBatches.get(id); return b ? `${id}:${b.jobs.map(j => j.simulationTick).join(',')}` : 'none'; })}`);
             if (batchIds.length === 0) break;
             for (const batchId of batchIds) {
                 fakePool.completeBatch(batchId);
+            }
+            if (iteration > 10) {
+                console.error(`[completeJobsForTickInternal] Too many iterations, breaking`);
+                break;
             }
         }
     }
@@ -153,19 +167,23 @@ export class DeterminismHarness {
     }
 
     runSimulation(ticks: number, entityIds: string[]): DeterminismReport {
+        console.log(`[runSimulation] starting with ticks=${ticks}, entities=${entityIds}`);
         const comparisons: DeterminismComparison[] = [];
         let allMatch = true;
         let firstDivergence: DeterminismComparison | null = null;
 
         for (let tick = 1; tick <= ticks; tick++) {
+            console.log(`[runSimulation] tick=${tick}`);
             // Advance System A and collect its hashes
             this.systemA.onDayPassed();
-            this.completeJobsForSystem(this.fakePoolA);
+            console.log(`[runSimulation] after onDayPassed A, calling completeJobsForTickInternal`);
+            this.completeJobsForTickInternal(this.fakePoolA, tick);
+            console.log(`[runSimulation] after completeJobsForTickInternal A, calling collectHashes`);
             this.collectHashes(this.systemA, this.resultsA, tick);
 
             // Advance System B and collect its hashes
             this.systemB.onDayPassed();
-            this.completeJobsForSystem(this.fakePoolB);
+            this.completeJobsForTickInternal(this.fakePoolB, tick);
             this.collectHashes(this.systemB, this.resultsB, tick);
 
             // Compare hashes for each entity

@@ -63,6 +63,11 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
         }
     }
 
+    async function flushMicrotasks() {
+        await Promise.resolve();
+        await Promise.resolve();
+    }
+
     function completeJobForEntity(entityId: string, expectedTick: number) {
         const job = fakePool.getPendingJobs().find(j => j.entityId === entityId && j.simulationTick === expectedTick);
         expect(job).toBeDefined();
@@ -257,7 +262,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
     });
 
     describe("End-to-End Scenarios", () => {
-        it("high-speed catch-up processes all ticks sequentially", () => {
+        it("high-speed catch-up processes all ticks sequentially", async () => {
             const colony = createTestColony("colony-1");
             const entity = createMockEntity(colony.id, colony.industry);
             world.addEntity(entity);
@@ -274,13 +279,14 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
                 const job = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === tick);
                 expect(job).toBeDefined();
                 fakePool.completeJob(job!.jobId);
+                await flushMicrotasks();
             }
 
             // All 10 ticks should be applied
             expect((system as any).latestAppliedTick.get("colony-1")).toBe(10);
         });
 
-        it("patch application failure triggers retry without corrupting state", () => {
+        it("patch application failure triggers retry without corrupting state", async () => {
             const colony = createTestColony("colony-1");
             const entity = createMockEntity(colony.id, colony.industry);
             world.addEntity(entity);
@@ -297,6 +303,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
                 status: "success",
                 patch: { entityId: "colony-1", tick: 999 }, // Wrong tick
             });
+            await flushMicrotasks();
 
             // Should retry same tick
             const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
@@ -304,12 +311,13 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
 
             // Complete retry successfully
             fakePool.completeJob(retryJob!.jobId);
+            await flushMicrotasks();
 
             // Should advance to tick 1
             expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
         });
 
-        it("timeout and late response cannot commit", () => {
+        it("timeout and late response cannot commit", async () => {
             const colony = createTestColony("colony-1");
             const entity = createMockEntity(colony.id, colony.industry);
             world.addEntity(entity);
@@ -320,15 +328,17 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
             
             // Trigger timeout
             fakePool.triggerTimeout(job!.batchId);
+            await flushMicrotasks();
 
             // Try to complete the timed-out job
             fakePool.completeJob(job!.jobId);
+            await flushMicrotasks();
 
             // Should not advance
             expect((system as any).latestAppliedTick.get("colony-1")).toBe(0);
         });
 
-        it("worker crash and restart recovers", () => {
+        it("worker crash and restart recovers", async () => {
             const colony = createTestColony("colony-1");
             const entity = createMockEntity(colony.id, colony.industry);
             world.addEntity(entity);
@@ -337,6 +347,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
 
             // Trigger worker crash
             fakePool.triggerWorkerError(0, "Worker crashed");
+            await flushMicrotasks();
 
             // System retries
             const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
@@ -344,6 +355,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
 
             // Complete retry
             fakePool.completeJob(retryJob!.jobId);
+            await flushMicrotasks();
 
             expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
         });
@@ -422,7 +434,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
             }
         }
 
-        it("maintains invariants during high-speed catch-up", () => {
+        it("maintains invariants during high-speed catch-up", async () => {
             const colony = createTestColony("colony-1");
             const entity = createMockEntity(colony.id, colony.industry);
             world.addEntity(entity);
@@ -432,6 +444,7 @@ describe("IndustrySystem - Input Snapshots & End-to-End", () => {
             for (let tick = 1; tick <= 20; tick++) {
                 const job = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === tick);
                 fakePool.completeJob(job!.jobId);
+                await flushMicrotasks();
                 assertInvariants();
             }
         });

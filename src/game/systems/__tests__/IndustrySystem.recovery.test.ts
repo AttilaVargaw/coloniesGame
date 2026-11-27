@@ -63,19 +63,26 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         }
     }
 
-    function completeJobForEntity(entityId: string, expectedTick: number) {
+    async function flushMicrotasks() {
+        await Promise.resolve();
+        await Promise.resolve();
+    }
+
+    async function completeJobForEntity(entityId: string, expectedTick: number) {
         const job = fakePool.getPendingJobs().find(j => j.entityId === entityId && j.simulationTick === expectedTick);
         expect(job).toBeDefined();
         fakePool.completeJob(job!.jobId);
+        await flushMicrotasks();
     }
 
-    function failJobForEntity(entityId: string, expectedTick: number, error: string = "Simulated error") {
+    async function failJobForEntity(entityId: string, expectedTick: number, error: string = "Simulated error") {
         const job = fakePool.getPendingJobs().find(j => j.entityId === entityId && j.simulationTick === expectedTick);
         expect(job).toBeDefined();
         fakePool.failJob(job!.jobId, error);
+        await flushMicrotasks();
     }
 
-    it("first attempt fails, second succeeds (transient failure)", () => {
+    it("first attempt fails, second succeeds (transient failure)", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -83,7 +90,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         advanceDay(1);
 
         // First attempt fails
-        failJobForEntity("colony-1", 1, "Transient error");
+        await failJobForEntity("colony-1", 1, "Transient error");
 
         // System retries same tick
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
@@ -91,12 +98,13 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Complete retry successfully
         fakePool.completeJob(retryJob!.jobId);
+        await flushMicrotasks();
 
         // Should advance from 0 to 1
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("multiple transient failures eventually succeed", () => {
+    it("multiple transient failures eventually succeed", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -105,7 +113,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Fail 3 times (MAX_RETRIES = 3)
         for (let attempt = 1; attempt <= 3; attempt++) {
-            failJobForEntity("colony-1", 1, `Error attempt ${attempt}`);
+            await failJobForEntity("colony-1", 1, `Error attempt ${attempt}`);
             
             const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
             expect(retryJob).toBeDefined();
@@ -115,11 +123,12 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         const finalJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
         expect(finalJob).toBeDefined();
         fakePool.completeJob(finalJob!.jobId);
+        await flushMicrotasks();
 
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("retry limit is reached after MAX_RETRIES failures", () => {
+    it("retry limit is reached after MAX_RETRIES failures", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -128,7 +137,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Fail MAX_RETRIES + 1 times (4 failures)
         for (let attempt = 1; attempt <= 4; attempt++) {
-            failJobForEntity("colony-1", 1, `Error attempt ${attempt}`);
+            await failJobForEntity("colony-1", 1, `Error attempt ${attempt}`);
             
             const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
             if (attempt < 4) {
@@ -143,7 +152,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(0);
     });
 
-    it("failed tick remains recoverable after transient failure", () => {
+    it("failed tick remains recoverable after transient failure", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -151,7 +160,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         advanceDay(1);
 
         // Fail once
-        failJobForEntity("colony-1", 1, "Transient error");
+        await failJobForEntity("colony-1", 1, "Transient error");
 
         // Tick remains at 1 (not advanced)
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(0);
@@ -165,7 +174,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("later ticks are blocked until recovery", () => {
+    it("later ticks are blocked until recovery", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -173,7 +182,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         advanceDay(3); // Target tick = 3
 
         // First tick fails
-        failJobForEntity("colony-1", 1, "Error");
+        await failJobForEntity("colony-1", 1, "Error");
 
         // Advance day - should NOT submit tick 2 because tick 1 is still in flight (retrying)
         advanceDay(1);
@@ -185,7 +194,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         expect(pendingJobs[0].entityId).toBe("colony-1");
     });
 
-    it("manual retry resumes the failed tick", () => {
+    it("manual retry resumes the failed tick", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -193,17 +202,18 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         advanceDay(1);
 
         // Fail the job
-        failJobForEntity("colony-1", 1, "Error");
+        await failJobForEntity("colony-1", 1, "Error");
 
         // Manually complete the retry
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
         fakePool.completeJob(retryJob!.jobId);
+        await flushMicrotasks();
 
         // Should advance
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("retry counter resets after successful commit", () => {
+    it("retry counter resets after successful commit", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -211,12 +221,13 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         advanceDay(1);
 
         // Fail twice
-        failJobForEntity("colony-1", 1, "Error 1");
-        failJobForEntity("colony-1", 1, "Error 2");
+        await failJobForEntity("colony-1", 1, "Error 1");
+        await failJobForEntity("colony-1", 1, "Error 2");
 
         // Succeed on third attempt
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
         fakePool.completeJob(retryJob!.jobId);
+        await flushMicrotasks();
 
         // Advance day - should submit tick 2 with fresh retry count
         advanceDay(1);
@@ -224,13 +235,13 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         expect(job2).toBeDefined();
 
         // Fail tick 2 - should get fresh retry count (not continue from 2)
-        failJobForEntity("colony-1", 2, "Error on tick 2");
+        await failJobForEntity("colony-1", 2, "Error on tick 2");
         
         const retryJob2 = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 2);
         expect(retryJob2).toBeDefined();
     });
 
-    it("one failed colony does not block other colonies", () => {
+    it("one failed colony does not block other colonies", async () => {
         const colony1 = createTestColony("colony-1");
         const colony2 = createTestColony("colony-2");
         const entity1 = createMockEntity(colony1.id, colony1.industry);
@@ -265,12 +276,13 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
                 patch: { entityId: "colony-2", tick: 1 },
             },
         ]);
+        await flushMicrotasks();
 
         expect((system as any).latestAppliedTick.get("colony-2")).toBe(1);
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(0);
     });
 
-    it("timeout retry ignores old attempt results", () => {
+    it("timeout retry ignores old attempt results", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -280,6 +292,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
         // Trigger timeout (simulates worker taking too long)
         const job = fakePool.getNextPendingJob();
         fakePool.triggerTimeout(job!.batchId);
+        await flushMicrotasks();
 
         // System should retry the same tick
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
@@ -287,11 +300,12 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Complete retry successfully
         fakePool.completeJob(retryJob!.jobId);
+        await flushMicrotasks();
 
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("worker crash retry restores valid state", () => {
+    it("worker crash retry restores valid state", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -300,6 +314,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Trigger worker crash
         fakePool.triggerWorkerError(0, "Worker crashed");
+        await flushMicrotasks();
 
         // System should retry the same tick
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
@@ -307,6 +322,7 @@ describe("IndustrySystem - Retry and Recovery Behavior", () => {
 
         // Complete retry successfully
         fakePool.completeJob(retryJob!.jobId);
+        await flushMicrotasks();
 
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });

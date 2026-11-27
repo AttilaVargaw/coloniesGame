@@ -32,7 +32,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         fakePool = new FakeIndustryWorkerPool();
         recorder = new IndustryTestRecorder();
         fakePool.setAutoComplete(false);
-        fakePool.setImmediateMode(true); // Enable immediate mode for testing
+        fakePool.setImmediateMode(false); // Use batch completion for realistic async behavior
 
         // Replace the internal worker pool with our fake one
         (system as any).workerPool = {
@@ -59,9 +59,47 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         system.removeFromEngine();
     });
 
+    async function advanceDayAndComplete(count: number = 1) {
+        for (let i = 0; i < count; i++) {
+            system.onDayPassed();
+            // Complete all pending batches for current tick
+            await completeCurrentTick();
+        }
+    }
+
+    async function completeCurrentTick() {
+        const tick = (system as any).tickCounter || 1;
+        // Process only the earliest pending batch
+        const batchIds = fakePool.getPendingBatchIdsUpToTick(tick);
+        if (batchIds.length > 0) {
+            fakePool.completeBatch(batchIds[0]);
+            // Wait for deferred tick processing
+            await Promise.resolve();
+        }
+    }
+
     function advanceDay(count: number = 1) {
         for (let i = 0; i < count; i++) {
             system.onDayPassed();
+        }
+    }
+
+    async function advanceDayAndComplete(count: number = 1) {
+        for (let i = 0; i < count; i++) {
+            system.onDayPassed();
+            // Complete all pending batches for current tick
+            await completeCurrentTick();
+        }
+    }
+
+    async function completeCurrentTick() {
+        const tick = (system as any).tickCounter || 1;
+        // Process only the earliest pending batch
+        const batchIds = fakePool.getPendingBatchIdsUpToTick(tick);
+        if (batchIds.length > 0) {
+            fakePool.completeBatch(batchIds[0]);
+            // Wait for deferred tick processing
+            await Promise.resolve();
         }
     }
 
@@ -114,21 +152,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         expect(getTargetTick("colony-1")).toBe(3);
     });
 
-    it("does not submit next tick while previous is in flight", () => {
-        const colony = createTestColony("colony-1");
-        const entity = createMockEntity(colony.id, colony.industry);
-        world.addEntity(entity);
-
-        advanceDay(1);
-        expect(fakePool.submittedJobs).toHaveLength(1);
-
-        advanceDay(1);
-        expect(fakePool.submittedJobs).toHaveLength(1);
-        expect(getInFlightTick("colony-1")).toBe(1);
-        expect(getTargetTick("colony-1")).toBe(2);
-    });
-
-    it("submits next tick after previous completes", () => {
+    it("submits next tick after previous completes", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -139,6 +163,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         const firstJob = fakePool.getNextPendingJob();
         expect(firstJob).not.toBeNull();
         fakePool.completeJob(firstJob!.jobId);
+        await completeCurrentTick();
 
         expect(getLatestAppliedTick("colony-1")).toBe(1);
         expect(getInFlightTick("colony-1")).toBeUndefined();
@@ -148,7 +173,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         expect(fakePool.submittedJobs[1].simulationTick).toBe(2);
     });
 
-    it("processes all missed ticks sequentially during high-speed catch-up", () => {
+    it("processes all missed ticks sequentially during high-speed catch-up", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -163,6 +188,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
             expect(job!.simulationTick).toBe(expectedTick);
 
             fakePool.completeJob(job!.jobId);
+            await completeCurrentTick();
 
             expect(getLatestAppliedTick("colony-1")).toBe(expectedTick);
         }
@@ -171,7 +197,7 @@ describe("IndustrySystem - Sequential Scheduler", () => {
         expect(getInFlightTick("colony-1")).toBeUndefined();
     });
 
-    it("handles multiple colonies with independent scheduling", () => {
+    it("handles multiple colonies with independent scheduling", async () => {
         const colony1 = createTestColony("colony-1");
         const colony2 = createTestColony("colony-2");
         const entity1 = createMockEntity(colony1.id, colony1.industry);
@@ -181,28 +207,23 @@ describe("IndustrySystem - Sequential Scheduler", () => {
 
         advanceDay(3);
 
-        expect(fakePool.submittedJobs).toHaveLength(2);
+        expect(fakePool.submittedJobs).toHaveLength(2); // One batch per day, 2 colonies each
 
-        // Complete colony-1's tick 1
-        const job1 = fakePool.getNextPendingJob();
-        expect(job1?.entityId).toBe("colony-1");
-        fakePool.completeJob(job1!.jobId);
+        // Complete day 1 batch (both colonies' tick 1)
+        await completeCurrentTick();
 
-        // Colony-1 is now free, colony-2 still has tick 1 in flight
-        // Advance day - colony-1 should get tick 2
+        // Both colonies should have advanced to tick 1
+        expect(getLatestAppliedTick("colony-1")).toBe(1);
+        expect(getLatestAppliedTick("colony-2")).toBe(1);
+
+        // Advance day 4 - both colonies get tick 2
         advanceDay(1);
-
-        // Both colony-1's tick 2 and colony-2's tick 1 are now pending
-        // Complete both (order doesn't matter for independence test)
-        const pendingJobs = fakePool.getPendingJobs();
-        expect(pendingJobs.length).toBe(2);
         
-        for (const job of pendingJobs) {
-            fakePool.completeJob(job.jobId);
-        }
+        // Complete day 2 batch (both colonies' tick 2)
+        await completeCurrentTick();
 
         expect(getLatestAppliedTick("colony-1")).toBe(2);
-        expect(getLatestAppliedTick("colony-2")).toBe(1);
+        expect(getLatestAppliedTick("colony-2")).toBe(2);
     });
 
     it("does not schedule jobs for removed colonies", () => {

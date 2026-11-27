@@ -32,7 +32,7 @@ describe("IndustrySystem - Transactional Worker State", () => {
         fakePool = new FakeIndustryWorkerPool();
         recorder = new IndustryTestRecorder();
         fakePool.setAutoComplete(false);
-        fakePool.setImmediateMode(true); // Enable immediate mode for testing
+        fakePool.setImmediateMode(false); // Use async batch completion
 
         (system as any).workerPool = {
             start: vi.fn(),
@@ -63,10 +63,25 @@ describe("IndustrySystem - Transactional Worker State", () => {
         }
     }
 
-    function completeJobForEntity(entityId: string, expectedTick: number) {
+    async function completeJobForEntity(entityId: string, expectedTick: number) {
         const job = fakePool.getPendingJobs().find(j => j.entityId === entityId && j.simulationTick === expectedTick);
         expect(job).toBeDefined();
         fakePool.completeJob(job!.jobId);
+        // Complete the batch and wait for deferred processing
+        await completeCurrentTick();
+    }
+
+    async function completeCurrentTick() {
+        const tick = (system as any).tickCounter || 1;
+        while (true) {
+            const batchIds = fakePool.getPendingBatchIdsUpToTick(tick);
+            if (batchIds.length === 0) break;
+            for (const batchId of batchIds) {
+                fakePool.completeBatch(batchId);
+            }
+            // Wait for deferred tick processing
+            await Promise.resolve();
+        }
     }
 
     it("preparing a job does not change committed state", () => {
@@ -81,13 +96,13 @@ describe("IndustrySystem - Transactional Worker State", () => {
         expect(lastApplied).toBe(0);
     });
 
-    it("successful outcome advances committed state (simulated COMMIT)", () => {
+    it("successful outcome advances committed state (simulated COMMIT)", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
 
         advanceDay(1);
-        completeJobForEntity("colony-1", 1);
+        await completeJobForEntity("colony-1", 1);
 
         // Latest applied tick should advance
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
@@ -113,7 +128,7 @@ describe("IndustrySystem - Transactional Worker State", () => {
         expect((system as any).inFlightTicks.get("colony-1")).toBe(1);
     });
 
-    it("retrying after failure starts from previous committed state", () => {
+    it("retrying after failure starts from previous committed state", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -124,18 +139,22 @@ describe("IndustrySystem - Transactional Worker State", () => {
         const job1 = fakePool.getNextPendingJob();
         fakePool.failJob(job1!.jobId, "Error");
 
+        // Complete the batch to trigger the failure callback and schedule retry
+        await completeCurrentTick();
+
         // System retries same tick
         const retryJob = fakePool.getPendingJobs().find(j => j.entityId === "colony-1" && j.simulationTick === 1);
         expect(retryJob).toBeDefined();
 
         // Complete retry successfully
         fakePool.completeJob(retryJob!.jobId);
+        await completeCurrentTick();
 
         // Should advance from 0 to 1 (not skip)
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
     });
 
-    it("multiple successful outcomes accumulate correctly", () => {
+    it("multiple successful outcomes accumulate correctly", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -143,19 +162,19 @@ describe("IndustrySystem - Transactional Worker State", () => {
         advanceDay(3);
 
         // Complete tick 1
-        completeJobForEntity("colony-1", 1);
+        await completeJobForEntity("colony-1", 1);
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
 
         // Complete tick 2
-        completeJobForEntity("colony-1", 2);
+        await completeJobForEntity("colony-1", 2);
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(2);
 
         // Complete tick 3
-        completeJobForEntity("colony-1", 3);
+        await completeJobForEntity("colony-1", 3);
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(3);
     });
 
-    it("failed outcome clears in-flight but schedules retry", () => {
+    it("failed outcome clears in-flight but schedules retry", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -165,6 +184,9 @@ describe("IndustrySystem - Transactional Worker State", () => {
         const job = fakePool.getNextPendingJob();
         fakePool.failJob(job!.jobId, "Error");
 
+        // Complete the batch to trigger the failure callback
+        await completeCurrentTick();
+
         // In-flight remains because system retries the same tick
         expect((system as any).inFlightTicks.get("colony-1")).toBe(1);
         
@@ -173,7 +195,7 @@ describe("IndustrySystem - Transactional Worker State", () => {
         expect(retryJob).toBeDefined();
     });
 
-    it("multiple colonies maintain isolated committed state", () => {
+    it("multiple colonies maintain isolated committed state", async () => {
         const colony1 = createTestColony("colony-1");
         const colony2 = createTestColony("colony-2");
         const entity1 = createMockEntity(colony1.id, colony1.industry);
@@ -183,20 +205,15 @@ describe("IndustrySystem - Transactional Worker State", () => {
 
         advanceDay(1);
 
-        // Complete colony-1 only
-        completeJobForEntity("colony-1", 1);
+        // Complete the batch (both colonies submitted together)
+        await completeCurrentTick();
+
+        // Both should advance to tick 1
         expect((system as any).latestAppliedTick.get("colony-1")).toBe(1);
-        expect((system as any).latestAppliedTick.get("colony-2")).toBe(0);
-
-        // colony-2 still in flight
-        expect((system as any).inFlightTicks.get("colony-2")).toBe(1);
-
-        // Now complete colony-2
-        completeJobForEntity("colony-2", 1);
         expect((system as any).latestAppliedTick.get("colony-2")).toBe(1);
     });
 
-    it("colony removal cleans up tracking state", () => {
+    it("colony removal cleans up tracking state", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -210,12 +227,13 @@ describe("IndustrySystem - Transactional Worker State", () => {
 
         // Complete job - should be ignored
         fakePool.completeJob(job!.jobId);
+        await completeCurrentTick();
 
         // State should be cleaned up (deleted)
         expect((system as any).latestAppliedTick.get("colony-1")).toBeUndefined();
     });
 
-it("job input snapshots are deep-cloned (fake pool simulates structured clone)", () => {
+    it("job input snapshots are deep-cloned (fake pool simulates structured clone)", async () => {
         const colony = createTestColony("colony-1");
         const entity = createMockEntity(colony.id, colony.industry);
         world.addEntity(entity);
@@ -230,6 +248,7 @@ it("job input snapshots are deep-cloned (fake pool simulates structured clone)",
 
         // Complete job
         fakePool.completeJob(job!.jobId);
+        await completeCurrentTick();
 
         // Fake pool deep-clones inputs (simulating structured clone via postMessage)
         // Job input should NOT reflect ECS mutation

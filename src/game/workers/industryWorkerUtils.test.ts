@@ -11,12 +11,13 @@ import { computeMarketRatios } from "./industryTickHelpers"
 import { Population, PopulationBreakdown, baseSalaries } from "../data/Population"
 import { createStarterPopulation } from "../data/getPopulationBreakdown"
 import type { SectorResult } from "../systems/generateIndustrialSector"
+import { RecordPatch } from "./IndustryTickPatch"
 
 describe("pure diff utilities", () => {
     describe("shallowDiff", () => {
         it("returns newObj when oldObj is undefined", () => {
             const result = shallowDiff(undefined, { a: 1, b: 2 })
-            expect(result).toEqual({ a: 1, b: 2 })
+            expect(result).toEqual({ updates: { a: 1, b: 2 }, deletedKeys: [] })
         })
 
         it("returns null when nothing changed", () => {
@@ -26,18 +27,17 @@ describe("pure diff utilities", () => {
 
         it("returns only changed fields", () => {
             const result = shallowDiff({ a: 1, b: 2, c: 3 }, { a: 1, b: 99, c: 3 })
-            expect(result).toEqual({ b: 99 })
+            expect(result).toEqual({ updates: { b: 99 }, deletedKeys: [] })
         })
 
         it("detects added keys", () => {
             const result = shallowDiff({ a: 1 }, { a: 1, b: 2 })
-            expect(result).toEqual({ b: 2 })
+            expect(result).toEqual({ updates: { b: 2 }, deletedKeys: [] })
         })
 
         it("detects removed keys", () => {
-            // shallowDiff only iterates newObj keys, so removed keys are not detected
             const result = shallowDiff({ a: 1, b: 2 }, { a: 1 })
-            expect(result).toBeNull()
+            expect(result).toEqual({ updates: {}, deletedKeys: ['b'] })
         })
     })
 
@@ -96,7 +96,9 @@ describe("population diff utilities", () => {
                 ...createStarterPopulation(1000),
             }
             const result = populationDiff(undefined, newPop)
-            expect(result).toEqual(newPop)
+            expect(result).not.toBeNull()
+            expect(result!.updates).toEqual(newPop)
+            expect(result!.deletedKeys).toEqual([])
         })
 
         it("returns null when nothing changed", () => {
@@ -117,7 +119,7 @@ describe("population diff utilities", () => {
             }
             const result = populationDiff(oldPop, newPop)
             expect(result).not.toBeNull()
-            expect(result!.worker).toEqual({ number: oldPop.worker.number + 10 })
+            expect(result!.updates.worker).toEqual({ number: oldPop.worker.number + 10 })
         })
     })
 })

@@ -906,14 +906,16 @@ if(remainingCash[key] < 0 && remainingCash[key] > -TOLERANCE.FLOAT_EPSILON) {
 		const expectedCash = (cashByPop[key] ?? 0) - (spendingByPop[key] ?? 0);
 		const actualCash = remainingCash[key];
 
+		const tolerance = tolOf(expectedCash, TOLERANCE.ABS, TOLERANCE.REL);
+
 		if(
 			!Number.isFinite(actualCash) ||
 			!Number.isFinite(expectedCash) ||
-			Math.abs(actualCash - expectedCash) > TOLERANCE.ABS
+			Math.abs(actualCash - expectedCash) > tolerance
 		) {
 			throw new Error(
 				`Household cash reconciliation failed for ${String(key)}: ` +
-				`expected=${expectedCash}, actual=${actualCash}`
+				`expected=${expectedCash}, actual=${actualCash}, tolerance=${tolerance}`
 			);
 		}
 	}

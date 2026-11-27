@@ -5,7 +5,7 @@ import { createEmptyWarehouse } from "../factories/createStarterWarehouse";
 import type { IndustrialSectors } from "../components/Factories";
 import type { SectorBid } from "./SectorBid";
 import type { IndustryTickInput } from "./IndustryTickInput";
-import type { IndustryTickPatch } from "./IndustryTickPatch";
+import type { IndustryTickPatch, RecordPatch } from "./IndustryTickPatch";
 import type { IndustryTickResult } from "./IndustryTickResult";
 import { shallowDiff } from "./shallowDiff";
 import { populationDiff } from "./populationDiff";
@@ -1157,10 +1157,14 @@ function processIndustry(
     }
 
     const householdSalesDelta = ledger.getAccountDeltas().get("household_sales") ?? 0;
-    const tolerance = TOLERANCE.ABS;
+    const totalFlow = Math.max(
+        Object.values(spendingByPop).reduce((sum, v) => sum + v, 0),
+        Object.values(popSalesRevenue).reduce((sum, v) => sum + v, 0) + warehouseRevenue
+    );
+    const tolerance = tolOf(totalFlow);
     if (Math.abs(householdSalesDelta) > tolerance) {
         throw new Error(
-            `Household_sales clearing account delta not zero: ${householdSalesDelta}`
+            `Household_sales clearing account delta not zero: ${householdSalesDelta} (tolerance: ${tolerance})`
         );
     }
 

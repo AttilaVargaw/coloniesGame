@@ -9,8 +9,8 @@ export interface WorkerPoolCallbacks {
 
 interface PendingBatch {
     batchId: string;
-    workerIndex: number;
     expectedJobIds: Set<string>;
+    jobToWorkerIndex: Map<string, number>;
     receivedOutcomes: IndustryWorkerOutcome[];
     resolved: boolean;
     timeoutId: ReturnType<typeof setTimeout> | null;
@@ -73,6 +73,7 @@ export class IndustryWorkerPool {
 
         const batchId = `batch-${this.nextBatchSequence++}`;
         const expectedJobIds = new Set<string>();
+        const jobToWorkerIndex = new Map<string, number>();
 
         const workerBatches: IndustryTickInput[][] = Array.from({ length: this.workerCount }, () => []);
 
@@ -81,12 +82,13 @@ export class IndustryWorkerPool {
             const hash = IndustryWorkerPool.hashString(industry.entityId);
             const workerIndex = ((hash % this.workerCount) + this.workerCount) % this.workerCount;
             workerBatches[workerIndex].push(industry);
+            jobToWorkerIndex.set(industry.jobId, workerIndex);
         }
 
         const pendingBatch: PendingBatch = {
             batchId,
-            workerIndex: 0,
             expectedJobIds,
+            jobToWorkerIndex,
             receivedOutcomes: [],
             resolved: false,
             timeoutId: null,
@@ -163,11 +165,11 @@ export class IndustryWorkerPool {
         }
 
         if(batch.expectedJobIds.size === 0) {
-            this.resolveBatch(batchId, workerIndex);
+            this.resolveBatch(batchId);
         }
     }
 
-    private resolveBatch(batchId: string, completingWorkerIndex: number) {
+    private resolveBatch(batchId: string) {
         const batch = this.pendingBatches.get(batchId);
         if(!batch || batch.resolved) return;
 
@@ -193,45 +195,69 @@ export class IndustryWorkerPool {
         this.callbacks.onOutcomes(batch.receivedOutcomes);
 
         if(successfulJobIds.length > 0) {
-            this.sendCommit(batchId, successfulJobIds, completingWorkerIndex);
+            this.sendCommitToWorkers(batchId, successfulJobIds, batch.jobToWorkerIndex);
         }
 
         if(failedJobIds.length > 0) {
-            this.sendAbort(batchId, failedJobIds, completingWorkerIndex);
+            this.sendAbortToWorkers(batchId, failedJobIds, batch.jobToWorkerIndex);
         }
     }
 
-    private sendCommit(batchId: string, jobIds: string[], workerIndex: number) {
-        const state = this.workers[workerIndex];
-        if(!state.active || state.currentBatchId !== batchId) return;
+    private sendCommitToWorkers(batchId: string, jobIds: string[], jobToWorkerIndex: Map<string, number>) {
+        const jobsByWorker = new Map<number, string[]>();
+        for(const jobId of jobIds) {
+            const workerIndex = jobToWorkerIndex.get(jobId);
+            if(workerIndex !== undefined) {
+                const arr = jobsByWorker.get(workerIndex) || [];
+                arr.push(jobId);
+                jobsByWorker.set(workerIndex, arr);
+            }
+        }
 
-        const message: IndustryMainToWorkerMessage = {
-            type: "commit",
-            batchId,
-            jobIds,
-        };
+        for(const [workerIndex, workerJobIds] of jobsByWorker) {
+            const state = this.workers[workerIndex];
+            if(!state.active || state.currentBatchId !== batchId) continue;
 
-        try {
-            state.worker.postMessage(message);
-        } catch(err) {
-            console.error(`Failed to send commit to worker ${workerIndex}:`, err);
+            const message: IndustryMainToWorkerMessage = {
+                type: "commit",
+                batchId,
+                jobIds: workerJobIds,
+            };
+
+            try {
+                state.worker.postMessage(message);
+            } catch(err) {
+                console.error(`Failed to send commit to worker ${workerIndex}:`, err);
+            }
         }
     }
 
-    private sendAbort(batchId: string, jobIds: string[], workerIndex: number) {
-        const state = this.workers[workerIndex];
-        if(!state.active || state.currentBatchId !== batchId) return;
+    private sendAbortToWorkers(batchId: string, jobIds: string[], jobToWorkerIndex: Map<string, number>) {
+        const jobsByWorker = new Map<number, string[]>();
+        for(const jobId of jobIds) {
+            const workerIndex = jobToWorkerIndex.get(jobId);
+            if(workerIndex !== undefined) {
+                const arr = jobsByWorker.get(workerIndex) || [];
+                arr.push(jobId);
+                jobsByWorker.set(workerIndex, arr);
+            }
+        }
 
-        const message: IndustryMainToWorkerMessage = {
-            type: "abort",
-            batchId,
-            jobIds,
-        };
+        for(const [workerIndex, workerJobIds] of jobsByWorker) {
+            const state = this.workers[workerIndex];
+            if(!state.active || state.currentBatchId !== batchId) continue;
 
-        try {
-            state.worker.postMessage(message);
-        } catch(err) {
-            console.error(`Failed to send abort to worker ${workerIndex}:`, err);
+            const message: IndustryMainToWorkerMessage = {
+                type: "abort",
+                batchId,
+                jobIds: workerJobIds,
+            };
+
+            try {
+                state.worker.postMessage(message);
+            } catch(err) {
+                console.error(`Failed to send abort to worker ${workerIndex}:`, err);
+            }
         }
     }
 
@@ -275,7 +301,7 @@ export class IndustryWorkerPool {
                         error: `Worker ${workerIndex} crashed: ${error}`,
                     }]);
                 }
-                this.resolveBatch(batchId, workerIndex);
+                this.resolveBatch(batchId);
             }
         }
 

@@ -552,6 +552,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
         gl.useProgram(this.extractBloomShader.program)
         gl.uniform1f(this.extractBloomShader.uniforms.bloomThreshold, this.engine?.getDebugManager()?.bloomSettings?.threshold ?? 0.3)
+        gl.uniform1f(this.extractBloomShader.uniforms.bloomKnee, this.engine?.getDebugManager()?.bloomSettings?.knee ?? 0.1)
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
         gl.uniform1i(this.extractBloomShader.uniforms.texture, 0)
@@ -569,9 +570,11 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
 
         let readTexture = this.bloomTexture
+        // Use sigma from bloom settings or default
+        const sigma = this.engine?.getDebugManager()?.bloomSettings?.sigma ?? 2.0
         for(let i = 0; i < passes; i++) {
-            this.renderBlurPass(gl, readTexture, this.blurFramebufferA, [1.0 / this.bloomWidth, 0.0], this.bloomWidth, this.bloomHeight, intensity)
-            this.renderBlurPass(gl, this.blurTextureA, this.blurFramebufferB, [0.0, 1.0 / this.bloomHeight], this.bloomWidth, this.bloomHeight, intensity)
+            this.renderBlurPass(gl, readTexture, this.blurFramebufferA, [1.0 / this.bloomWidth, 0.0], this.bloomWidth, this.bloomHeight, intensity, sigma)
+            this.renderBlurPass(gl, this.blurTextureA, this.blurFramebufferB, [0.0, 1.0 / this.bloomHeight], this.bloomWidth, this.bloomHeight, intensity, sigma)
             readTexture = this.blurTextureB
         }
 
@@ -656,7 +659,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         direction: [number, number],
         width: number,
         height: number,
-        intensity: number
+        intensity: number,
+        sigma: number
     ): void {
         if(!this.blurShader || !this.quadVao || !this.quadIndexBuffer) {
             return
@@ -671,6 +675,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
         gl.useProgram(this.blurShader.program)
         gl.uniform2f(this.blurShader.uniforms.direction, direction[0], direction[1])
+        gl.uniform1f(this.blurShader.uniforms.sigma, sigma)
         gl.uniform1f(this.blurShader.uniforms.intensity, intensity)
 
         gl.activeTexture(gl.TEXTURE0)

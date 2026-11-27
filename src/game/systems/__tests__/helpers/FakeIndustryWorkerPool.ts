@@ -9,6 +9,7 @@ export interface SubmittedJob {
     simulationTick: number;
     input: IndustryTickInput;
     batchId: string;
+    workerIndex: number;
 }
 
 export interface CompletedJob {
@@ -53,9 +54,23 @@ export class FakeIndustryWorkerPool {
     private autoComplete = true;
     private defaultPatch: IndustryTickPatch | null = null;
     private completedBatchIds = new Set<string>();
+    private immediateMode = false;
 
     // eslint-disable-next-line @typescript-eslint/no-empty-function, @typescript-eslint/no-useless-constructor
     constructor() {}
+
+    private static hashString(str: string): number {
+        let hash = 0;
+        for(let i = 0; i < str.length; i++) {
+            hash = ((hash << 5) - hash) + str.charCodeAt(i);
+            hash |= 0;
+        }
+        return hash;
+    }
+
+    private getWorkerIndex(entityId: string, workerCount: number = 4): number {
+        return ((FakeIndustryWorkerPool.hashString(entityId) % workerCount) + workerCount) % workerCount;
+    }
 
     setCallbacks(callbacks: { onOutcomes: (outcomes: IndustryWorkerOutcome[]) => void; onError?: (message: string) => void }) {
         this.callbacks = callbacks;
@@ -85,6 +100,7 @@ export class FakeIndustryWorkerPool {
             simulationTick: input.tick,
             input,
             batchId,
+            workerIndex: this.getWorkerIndex(input.entityId),
         }));
 
         this.submittedJobs.push(...jobs);
@@ -328,6 +344,16 @@ export class FakeIndustryWorkerPool {
 
     getPendingBatchIds(): string[] {
         return Array.from(this.pendingBatches.keys());
+    }
+
+    getPendingBatchIdsUpToTick(tick: number): string[] {
+        const batchIds: string[] = [];
+        for (const [batchId, batch] of this.pendingBatches) {
+            if (batch.jobs.some(job => job.simulationTick <= tick)) {
+                batchIds.push(batchId);
+            }
+        }
+        return batchIds;
     }
 
     clear() {

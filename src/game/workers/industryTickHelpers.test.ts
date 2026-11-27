@@ -3,6 +3,7 @@ import { distributeSectorInputRevenue, computePopulationConsumption, applyGoodsM
 import { Goods, basePrices } from "../data/Goods"
 import { Population } from "../data/Population"
 import { createEmptyWarehouse } from "../factories/createStarterWarehouse"
+import { RecordPatch } from "./IndustryTickPatch"
 
 describe("distributeSectorInputRevenue", () => {
     const prices: Record<keyof Goods, number> = { 
@@ -219,16 +220,34 @@ describe("computeMarketRatios", () => {
 })
 
 describe("trySetPatchField", () => {
-    it("uses typed patch interface", () => {
-        // Current uses `any` - should use proper generic
-        const patch: Record<string, { value: number }> = {}
-        const diffFn = (a: { value: number } | undefined, b: { value: number }) => a?.value !== b.value ? b : undefined
+    it("uses typed patch interface with RecordPatch", () => {
+        const patch: Record<string, RecordPatch<{ value: number }> | undefined> = {}
+        const diffFn = (a: { value: number } | undefined, b: { value: number }): RecordPatch<{ value: number }> | null => 
+            !a || a.value !== b.value ? { updates: b, deletedKeys: [] } : null
         
         const changed = trySetPatchField(patch, "test", { value: 10 }, { value: 20 }, diffFn)
         expect(changed).toBe(true)
-        expect(patch.test.value).toBe(20)
+        expect(patch.test?.updates.value).toBe(20)
+        expect(patch.test?.deletedKeys).toEqual([])
         
         const unchanged = trySetPatchField(patch, "test", { value: 20 }, { value: 20 }, diffFn)
         expect(unchanged).toBe(false)
+    })
+
+    it("handles deleted keys in RecordPatch", () => {
+        const patch: Record<string, RecordPatch<{ value: number }> | undefined> = {}
+        const diffFn = (a: { value: number } | undefined, b: { value: number }): RecordPatch<{ value: number }> | null => 
+            !a ? { updates: b, deletedKeys: [] } : 
+            a.value !== b.value ? { updates: b, deletedKeys: [] } :
+            { updates: {}, deletedKeys: [] }
+        
+        // Test with deletion
+        const diffWithDeletion = (_a: { value: number } | undefined, _b: { value: number }): RecordPatch<{ value: number }> | null => 
+            ({ updates: {}, deletedKeys: ["value"] })
+        
+        const deleted = trySetPatchField(patch, "test2", { value: 10 }, { value: 20 }, diffWithDeletion)
+        expect(deleted).toBe(true)
+        expect(patch.test2?.deletedKeys).toEqual(["value"])
+        expect(patch.test2?.updates).toEqual({})
     })
 })

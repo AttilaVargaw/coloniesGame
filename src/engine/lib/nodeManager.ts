@@ -93,10 +93,10 @@ export class NodeManager {
                     continue
                 }
 
-                for (let i = 0; i < nodes.length; i++) {
+                // Remove ALL entries for this entity (not just the first)
+                for (let i = nodes.length - 1; i >= 0; i--) {
                     if (nodes[i].entity === entity) {
                         nodes.splice(i, 1)
-                        break
                     }
                 }
             }

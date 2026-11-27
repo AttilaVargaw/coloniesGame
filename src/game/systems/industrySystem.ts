@@ -7,7 +7,7 @@ import { Engine } from "@/engine/core/engine";
 import { Entity } from "@/engine/entities/entity";
 import { Goods, basePrices } from "../data/Goods";
 import { Population, PopulationBreakdown } from "../data/Population";
-import type { IndustryTickPatch } from "../workers/IndustryTickPatch";
+import type { IndustryTickPatch, RecordPatch } from "../workers/IndustryTickPatch";
 import type { IndustryTickInput } from "../workers/IndustryTickInput";
 import type { SectorResult } from "../systems/generateIndustrialSector";
 import { IndustryWorkerPool } from "./industryWorkerPool";
@@ -32,6 +32,10 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
     private targetTicks = new Map<string, number>();
     private retryCount = new Map<string, number>();
     private readonly MAX_RETRIES = 3;
+
+    // Queue for deferred tick scheduling to avoid reentrancy
+    private pendingTicksQueue: IndustryTickInput[] = [];
+    private isProcessingOutcomes = false;
 
     private ensureWorkerPool() {
         if(!this.workerPool) {
@@ -190,6 +194,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         patch?: IndustryTickPatch;
         error?: string;
     }>) => {
+        console.log(`[handleWorkerOutcomes] system=${this.tickCounter} received ${outcomes.length} outcomes: ${outcomes.map(o => `${o.entityId}:${o.simulationTick}:${o.jobId}`).join(', ')}`);
         const outcomesByEntity = new Map<string, typeof outcomes[0]>();
         for (const outcome of outcomes) {
             if (outcomesByEntity.has(outcome.entityId)) {
@@ -199,8 +204,20 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         }
 
         const nextTicksToProcess: IndustryTickInput[] = [];
-
-        for (const { entity, industry } of this.nodes) {
+        const processedEntities = new Set<string>();
+        console.log(`[handleWorkerOutcomes] system=${this.tickCounter} nodes: ${Array.from(this.nodes).map(n => n.entity.id).join(', ')}`);
+        const nodeArray = Array.from(this.nodes);
+        console.log(`[handleWorkerOutcomes] system=${this.tickCounter} nodeArray length: ${nodeArray.length}`);
+        for (let i = 0; i < nodeArray.length; i++) {
+            console.log(`[handleWorkerOutcomes] system=${this.tickCounter} loop iteration i=${i}, nodeArray.length=${nodeArray.length}`);
+            const { entity, industry } = nodeArray[i];
+            console.log(`[handleWorkerOutcomes] system=${this.tickCounter} i=${i} entity=${entity.id}`);
+            if (processedEntities.has(entity.id)) {
+                console.warn(`[handleWorkerOutcomes] Skipping duplicate entity in node list: ${entity.id}`);
+                continue;
+            }
+            processedEntities.add(entity.id);
+            console.log(`[handleWorkerOutcomes] system=${this.tickCounter} processing entity=${entity.id}, hasOutcome=${outcomesByEntity.has(entity.id)}`);
             const outcome = outcomesByEntity.get(entity.id);
             const inFlightTick = this.inFlightTicks.get(entity.id);
             const inFlightJobId = this.inFlightJobIds.get(entity.id);
@@ -237,14 +254,18 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
                 continue;
             }
 
-            // Validate sequential order
+            // Validate tick progression - accept any forward tick, reject stale/duplicate
             const lastAppliedTick = this.latestAppliedTick.get(entity.id) ?? 0;
-            const expectedTick = lastAppliedTick + 1;
 
-            if (patch.tick !== expectedTick) {
-                console.log(`Patch rejected for ${entity.id}: expected sequential tick ${expectedTick}, got ${patch.tick}`);
+            if (patch.tick <= lastAppliedTick) {
+                console.log(`Patch rejected for ${entity.id}: stale tick ${patch.tick} (already at ${lastAppliedTick})`);
                 this.handleFailedJob(entity, industry, inFlightTick ?? patch.tick, nextTicksToProcess);
                 continue;
+            }
+
+            // Accept forward progression (could be next tick or catch-up)
+            if (patch.tick > lastAppliedTick + 1) {
+                console.warn(`Patch for ${entity.id} skips from tick ${lastAppliedTick} to ${patch.tick}, accepting anyway`);
             }
 
             // Valid patch - apply it
@@ -262,11 +283,30 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
             }
         }
 
-        // Flush all queued next-tick requests in a single batch
+        // Queue next ticks instead of calling tick() directly to avoid reentrancy
+        // This matches the async nature of the real worker pool
         if (nextTicksToProcess.length > 0) {
-            this.workerPool?.tick(nextTicksToProcess);
+            this.pendingTicksQueue.push(...nextTicksToProcess);
+        }
+
+        // Process queued ticks after current call completes
+        if (!this.isProcessingOutcomes) {
+            this.isProcessingOutcomes = true;
+            Promise.resolve().then(() => {
+                this.isProcessingOutcomes = false;
+                this.processPendingTicks();
+            });
         }
     };
+
+    private processPendingTicks() {
+        if (this.pendingTicksQueue.length === 0) return;
+        
+        const ticksToProcess = [...this.pendingTicksQueue];
+        this.pendingTicksQueue = [];
+        console.log(`[processPendingTicks] system=${this.tickCounter} processing ${ticksToProcess.length} queued ticks: ${ticksToProcess.map(i => `${i.entityId}:${i.tick}`).join(', ')}`);
+        this.workerPool?.tick(ticksToProcess);
+    }
 
     private applyPatchAndScheduleNext(
         entity: Entity,
@@ -332,12 +372,23 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         };
     }
 
-    private handleFailedJob(
+private handleFailedJob(
         entity: Entity,
         industry: IndustryComponent,
         failedTick: number,
         industriesToTick: IndustryTickInput[]
     ) {
+        // If entity has already advanced past this tick, don't retry
+        const lastAppliedTick = this.latestAppliedTick.get(entity.id) ?? 0;
+        if (failedTick <= lastAppliedTick) {
+            console.log(`Entity ${entity.id} already at tick ${lastAppliedTick}, not retrying failed tick ${failedTick}`);
+            this.inFlightTicks.delete(entity.id);
+            this.inFlightJobIds.delete(entity.id);
+            this.retryCount.delete(entity.id);
+            this.scheduleNextTickIfNeeded(entity, industry, industriesToTick);
+            return;
+        }
+
         // Clear the failed in-flight state
         this.inFlightTicks.delete(entity.id);
         this.inFlightJobIds.delete(entity.id);
@@ -347,13 +398,11 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 
         if (retries > this.MAX_RETRIES) {
             console.error(`Entity ${entity.id} exceeded max retries (${this.MAX_RETRIES}) for tick ${failedTick}. Giving up.`);
-            // Reset to allow future attempts after some time, or mark as failed permanently
             this.retryCount.delete(entity.id);
             return;
         }
 
         console.log(`Retrying entity ${entity.id} for tick ${failedTick} (attempt ${retries}/${this.MAX_RETRIES})`);
-        // Re-queue the same tick
         this.queueTick(entity, industry, failedTick, industriesToTick);
     }
 
@@ -473,63 +522,73 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 function applyPatch(industry: IndustryComponent, patch: IndustryTickPatch) {
     // Patch.goods already contains the final goods state from finalizeGoods (including consumption)
     // Just merge it directly - no need to recompute non-cumulative goods
-    mergeRecord(industry.goods, patch.goods);
+    applyRecordPatch(industry.goods, patch.goods);
 
-    mergeRecord(industry.goodsRequirements, patch.goodsRequirements)
-    mergeRecord(industry.goodsProduction, patch.goodsProduction)
-    mergeRecord(industry.sectorProfits, patch.sectorProfits)
-    mergeRecord(industry.sectorRevenue, patch.sectorRevenue)
-    mergeRecord(industry.sectorLaborCosts, patch.sectorLaborCosts)
-    mergeRecord(industry.sectorInputCosts, patch.sectorInputCosts)
-    mergeRecord(industry.populationProfits, patch.populationProfits)
-    mergeRecord(industry.wages, patch.wages)
-    mergeRecord(industry.sectorUtilization, patch.sectorUtilization)
-    mergeRecord(industry.sectorStopReason, patch.sectorStopReason)
-    mergeRecord(industry.capitalStock, patch.capitalStock)
-    if(patch.money) {
-        for(const [key, value] of Object.entries(patch.money)) {
-            industry.money[key as keyof IndustrialSectors] = value;
-        }
-    }
-    if(patch.colonyTreasury !== undefined) {
+    applyRecordPatch(industry.goodsRequirements, patch.goodsRequirements);
+    applyRecordPatch(industry.goodsProduction, patch.goodsProduction);
+    applyRecordPatch(industry.sectorProfits, patch.sectorProfits);
+    applyRecordPatch(industry.sectorRevenue, patch.sectorRevenue);
+    applyRecordPatch(industry.sectorLaborCosts, patch.sectorLaborCosts);
+    applyRecordPatch(industry.sectorInputCosts, patch.sectorInputCosts);
+    applyRecordPatch(industry.populationProfits, patch.populationProfits);
+    applyRecordPatch(industry.wages, patch.wages);
+    applyRecordPatch(industry.sectorUtilization, patch.sectorUtilization);
+    applyRecordPatch(industry.sectorStopReason, patch.sectorStopReason);
+    applyRecordPatch(industry.capitalStock, patch.capitalStock);
+    applyRecordPatch(industry.money, patch.money);
+    if (patch.colonyTreasury !== undefined) {
         industry.colonyTreasury = patch.colonyTreasury;
     }
-    if(patch.householdMoney !== undefined) {
+    if (patch.householdMoney !== undefined) {
         industry.householdMoney = patch.householdMoney;
     }
 
-    mergeWorkerRecord(industry.workingWorkers, patch.workingWorkers)
-    mergeWorkerRecord(industry.freeWorkers, patch.freeWorkers)
+    applyWorkerRecordPatch(industry.workingWorkers, patch.workingWorkers);
+    applyWorkerRecordPatch(industry.freeWorkers, patch.freeWorkers);
 
-    applyPopulationPatch(industry, patch.populationUpdates)
+    applyPopulationPatch(industry, patch.populationUpdates);
 
-    applySectorResultsPatch(industry, patch.sectorResults, patch.sectorProfits)
+    applySectorResultsPatch(industry, patch.sectorResults, patch.sectorProfits?.updates);
 }
 
-function mergeRecord<T extends Record<string, any>>(
+function applyRecordPatch<T extends Record<string, any>>(
     target: T,
-    patch?: Partial<T>
-) {
-    if(!patch) return
-    for(const key in patch) {
-        const value = patch[key as keyof T]
-        if(value !== undefined) {
-            target[key as keyof T] = value
+    patch?: RecordPatch<T>
+): void {
+    if (!patch) return;
+
+    for (const key of patch.deletedKeys) {
+        delete target[key as keyof T];
+    }
+
+    for (const key in patch.updates) {
+        const value = patch.updates[key as keyof T];
+        if (value !== undefined) {
+            target[key as keyof T] = value;
         }
     }
 }
 
-function mergeWorkerRecord(
+function applyWorkerRecordPatch(
     target: Record<keyof Population, PopulationBreakdown>,
-    patch?: Partial<Record<keyof Population, Partial<PopulationBreakdown>>>
-) {
-    if(!patch) return
-    for(const key in patch) {
-        const update = patch[key as keyof Population]!
-        target[key as keyof Population] = {
-            ...target[key as keyof Population],
+    patch?: RecordPatch<Population>
+): void {
+    if (!patch) return;
+
+    for (const key of patch.deletedKeys) {
+        // For workers, we don't delete the entire population group, just reset it
+        const k = key as keyof Population;
+        target[k] = { number: 0, wealth: 0, wealthLevel: 0, qol: 0, expectedQol: 0, populationChange: 0, mortality: 0, salary: 0, birthRate: 0 };
+    }
+
+    for (const key in patch.updates) {
+        const update = patch.updates[key as keyof Population];
+        if (!update) continue;
+        const k = key as keyof Population;
+        target[k] = {
+            ...target[k],
             ...update,
-        }
+        };
     }
 }
 
