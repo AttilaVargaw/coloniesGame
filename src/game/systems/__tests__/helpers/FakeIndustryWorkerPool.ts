@@ -1,6 +1,6 @@
 // @ts-nocheck
 import type { IndustryTickInput } from "../../../workers/IndustryTickInput";
-import type { IndustryWorkerOutcome, IndustryWorkerBatchMessage, IndustryWorkerCommitMessage, IndustryWorkerAbortMessage, IndustryMainToWorkerMessage } from "../../../workers/IndustryWorkerMessages";
+import type { IndustryWorkerOutcome, IndustryMainToWorkerMessage } from "../../../workers/IndustryWorkerMessages";
 import type { IndustryTickPatch } from "../../../workers/IndustryTickPatch";
 
 export interface SubmittedJob {
@@ -34,6 +34,7 @@ export class FakeIndustryWorkerPool {
 
     private pendingBatches: Map<string, {
         jobs: SubmittedJob[];
+        completedOutcomes: Map<string, IndustryWorkerOutcome>;
         timeoutId: ReturnType<typeof setTimeout> | null;
     }> = new Map();
 
@@ -43,14 +44,17 @@ export class FakeIndustryWorkerPool {
         onOutcomes: (outcomes: IndustryWorkerOutcome[]) => void;
         onError?: (message: string) => void;
     } = {
-        onOutcomes: () => {},
-        onError: () => {},
+        // eslint-disable-next-line @typescript-eslint/no-empty-function
+        onOutcomes: (_outcomes) => {},
+        // eslint-disable-next-line @typescript-eslint/no-empty-function
+        onError: (_message) => {},
     };
 
     private autoComplete = true;
     private defaultPatch: IndustryTickPatch | null = null;
-    private immediateMode = false;
+    private completedBatchIds = new Set<string>();
 
+    // eslint-disable-next-line @typescript-eslint/no-empty-function, @typescript-eslint/no-useless-constructor
     constructor() {}
 
     setCallbacks(callbacks: { onOutcomes: (outcomes: IndustryWorkerOutcome[]) => void; onError?: (message: string) => void }) {
@@ -99,35 +103,13 @@ export class FakeIndustryWorkerPool {
         }
     }
 
-    private deepCloneInput(input: IndustryTickInput): IndustryTickInput {
-        return {
-            ...input,
-            goods: { ...input.goods },
-            population: { ...input.population },
-            activeSectors: new Set(input.activeSectors),
-            activeLaws: new Set(input.activeLaws),
-            techMultipliers: { ...input.techMultipliers },
-            capitalStock: Object.fromEntries(
-                Object.entries(input.capitalStock).map(([k, v]) => [k, { ...v }])
-            ),
-            money: { ...input.money },
-            workerEfficiencyMultipliers: { ...input.workerEfficiencyMultipliers },
-            materialRequirementMultipliers: { ...input.materialRequirementMultipliers },
-            capitalMultipliers: { ...input.capitalMultipliers },
-            selectedMethod: { ...input.selectedMethod },
-            sectorInvestment: { ...input.sectorInvestment },
-            allowedSectors: input.allowedSectors ? [...input.allowedSectors] : undefined,
-            producerInventories: input.producerInventories ? Object.fromEntries(
-                Object.entries(input.producerInventories).map(([k, v]) => [k, { ...v }])
-            ) : undefined,
-            prices: {
-                ...input.prices,
-                prices: { ...input.prices.prices },
-            },
-        };
-    }
-
     completeBatch(batchId: string, customOutcomes?: IndustryWorkerOutcome[]) {
+        // Prevent duplicate callback for same batch
+        if (this.completedBatchIds.has(batchId)) {
+            console.warn(`[FakePool] completeBatch ${batchId}: already completed, skipping duplicate callback`);
+            return;
+        }
+
         const batch = this.pendingBatches.get(batchId);
         if (!batch) {
             // Check if batch was already completed
@@ -148,6 +130,7 @@ export class FakeIndustryWorkerPool {
         for (let i = 0; i < batch.jobs.length; i++) {
             batch.completedOutcomes.set(batch.jobs[i].jobId, outcomes[i]);
         }
+        this.completedBatchIds.add(batchId);
         this.completedJobs.push(...outcomes.map(o => ({ ...o, batchId })));
         this.callbacks.onOutcomes(outcomes);
         this.pendingBatches.delete(batchId);
@@ -166,17 +149,31 @@ export class FakeIndustryWorkerPool {
                 const customOutcome = outcome ?? this.generateDefaultOutcomes([job])[0];
                 batch.completedOutcomes.set(jobId, customOutcome);
                 
+                // In immediate mode, call callback for each job completion (backward compatibility)
+                if (this.immediateMode) {
+                    const singleOutcome = [customOutcome];
+                    this.completedJobs.push({ ...customOutcome, batchId });
+                    this.callbacks.onOutcomes(singleOutcome);
+                }
+                
                 // Check if all jobs in this batch are complete
                 if (batch.completedOutcomes.size === batch.jobs.length) {
                     // All jobs done - flush outcomes and call callback
                     const allOutcomes = batch.jobs.map(j => batch.completedOutcomes.get(j.jobId)!);
-                    this.completedJobs.push(...allOutcomes.map(o => ({ ...o, batchId })));
-                    this.callbacks.onOutcomes(allOutcomes);
+                    // Prevent duplicate callback for batch completion
+                    if (this.completedBatchIds.has(batchId)) {
+                        console.warn(`[FakePool] completeJob ${jobId}: batch ${batchId} already completed, skipping duplicate callback`);
+                        return;
+                    }
+                    this.completedBatchIds.add(batchId);
+                    // In non-immediate mode, add all outcomes to completedJobs and call callback
+                    if (!this.immediateMode) {
+                        this.completedJobs.push(...allOutcomes.map(o => ({ ...o, batchId })));
+                        this.callbacks.onOutcomes(allOutcomes);
+                    } else {
+                        // In immediate mode, individual job callbacks already sent, skip batch callback
+                    }
                     this.pendingBatches.delete(batchId);
-                } else if (this.immediateMode) {
-                    // In immediate mode, call callback immediately for each job
-                    this.completedJobs.push({ ...customOutcome, batchId });
-                    this.callbacks.onOutcomes([customOutcome]);
                 }
                 return;
             }
@@ -204,11 +201,8 @@ export class FakeIndustryWorkerPool {
                     this.completedJobs.push(...allOutcomes.map(o => ({ ...o, batchId })));
                     this.callbacks.onOutcomes(allOutcomes);
                     this.pendingBatches.delete(batchId);
-                } else if (this.immediateMode) {
-                    // In immediate mode, call callback immediately for each job
-                    this.completedJobs.push({ ...customOutcome, batchId });
-                    this.callbacks.onOutcomes([customOutcome]);
                 }
+                // In immediate mode, don't call callback here - will be called when batch completes
                 return;
             }
         }
@@ -332,6 +326,10 @@ export class FakeIndustryWorkerPool {
         return pending;
     }
 
+    getPendingBatchIds(): string[] {
+        return Array.from(this.pendingBatches.keys());
+    }
+
     clear() {
         this.submittedJobs = [];
         this.completedJobs = [];
@@ -370,6 +368,34 @@ export class FakeIndustryWorkerPool {
                 patch,
             };
         });
+    }
+
+    private deepCloneInput(input: IndustryTickInput): IndustryTickInput {
+        return {
+            ...input,
+            goods: { ...input.goods },
+            population: { ...input.population },
+            activeSectors: new Set(input.activeSectors),
+            activeLaws: new Set(input.activeLaws),
+            techMultipliers: { ...input.techMultipliers },
+            capitalStock: Object.fromEntries(
+                Object.entries(input.capitalStock).map(([k, v]) => [k, { ...v }])
+            ),
+            money: { ...input.money },
+            workerEfficiencyMultipliers: { ...input.workerEfficiencyMultipliers },
+            materialRequirementMultipliers: { ...input.materialRequirementMultipliers },
+            capitalMultipliers: { ...input.capitalMultipliers },
+            selectedMethod: { ...input.selectedMethod },
+            sectorInvestment: { ...input.sectorInvestment },
+            allowedSectors: input.allowedSectors ? [...input.allowedSectors] : undefined,
+            producerInventories: input.producerInventories ? Object.fromEntries(
+                Object.entries(input.producerInventories).map(([k, v]) => [k, { ...v }])
+            ) : undefined,
+            prices: {
+                ...input.prices,
+                prices: { ...input.prices.prices },
+            },
+        };
     }
 }
 

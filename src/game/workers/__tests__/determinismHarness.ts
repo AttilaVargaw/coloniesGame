@@ -1,12 +1,8 @@
 import { IndustrySystem } from "../../systems/industrySystem";
 import { IndustryComponent } from "@game/components/industryComponent";
-import { IndustryNode } from "../../systems/IndustryNode";
 import { World } from "@engine/core/world";
-import { Entity } from "@engine/entities/entity";
-import { DayPassedEvent } from "@engine/lib/events";
-import { IndustryWorkerPool } from "../../systems/industryWorkerPool";
-import { FakeIndustryWorkerPool, createTestColony, createMockEntity, createTestIndustryComponent, IndustryTestRecorder } from "../../systems/__tests__/helpers";
-import { computeTickStateHash, compareStateHashes, extractDivergentFields, computeDetailedStateHash } from "../tickStateHash";
+import { FakeIndustryWorkerPool, createMockEntity, IndustryTestRecorder } from "../../systems/__tests__/helpers";
+import { compareStateHashes, extractDivergentFields, computeDetailedStateHash } from "../tickStateHash";
 
 export interface DeterminismRunResult {
     entityId: string;
@@ -59,9 +55,9 @@ export class DeterminismHarness {
         this.recorderB = new IndustryTestRecorder();
         
         this.fakePoolA.setAutoComplete(false);
-        this.fakePoolA.setImmediateMode(true);
+        this.fakePoolA.setImmediateMode(false);
         this.fakePoolB.setAutoComplete(false);
-        this.fakePoolB.setImmediateMode(true);
+        this.fakePoolB.setImmediateMode(false);
     }
 
     setup() {
@@ -105,27 +101,31 @@ export class DeterminismHarness {
 
     advanceDay(count: number = 1) {
         for (let i = 0; i < count; i++) {
+            // Advance System A
             this.systemA.onDayPassed();
+            // Complete System A's jobs immediately
+            this.completeJobsForSystem(this.fakePoolA);
+            
+            // Advance System B
             this.systemB.onDayPassed();
+            // Complete System B's jobs immediately
+            this.completeJobsForSystem(this.fakePoolB);
         }
     }
 
-    completeJobsForTick(tick: number) {
-        // Complete jobs for system A
-        const pendingA = this.fakePoolA.getPendingJobs();
-        for (const job of pendingA) {
-            if (job.simulationTick === tick) {
-                this.fakePoolA.completeJob(job.jobId);
+    private completeJobsForSystem(fakePool: FakeIndustryWorkerPool) {
+        // Complete all pending batches, including any recursively scheduled during callbacks
+        while (true) {
+            const batchIds = fakePool.getPendingBatchIds();
+            if (batchIds.length === 0) break;
+            for (const batchId of batchIds) {
+                fakePool.completeBatch(batchId);
             }
         }
+    }
 
-        // Complete jobs for system B
-        const pendingB = this.fakePoolB.getPendingJobs();
-        for (const job of pendingB) {
-            if (job.simulationTick === tick) {
-                this.fakePoolB.completeJob(job.jobId);
-            }
-        }
+    completeJobsForTick(_tick: number) {
+        // Deprecated - jobs are now completed immediately in advanceDay
     }
 
     collectHashes(system: IndustrySystem, results: Map<string, DeterminismRunResult[]>, tick: number) {
@@ -158,16 +158,16 @@ export class DeterminismHarness {
         let firstDivergence: DeterminismComparison | null = null;
 
         for (let tick = 1; tick <= ticks; tick++) {
-            // Advance both simulations
-            this.advanceDay(1);
-            
-            // Complete jobs for this tick
-            this.completeJobsForTick(tick);
-            
-            // Collect hashes from both systems
+            // Advance System A and collect its hashes
+            this.systemA.onDayPassed();
+            this.completeJobsForSystem(this.fakePoolA);
             this.collectHashes(this.systemA, this.resultsA, tick);
+
+            // Advance System B and collect its hashes
+            this.systemB.onDayPassed();
+            this.completeJobsForSystem(this.fakePoolB);
             this.collectHashes(this.systemB, this.resultsB, tick);
-            
+
             // Compare hashes for each entity
             for (const entityId of entityIds) {
                 const resultsA = this.resultsA.get(entityId);

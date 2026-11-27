@@ -1,14 +1,7 @@
 // @ts-nocheck
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { DeterminismHarness, createDeterminismHarness } from "./determinismHarness";
-import { IndustrySystem } from "../../systems/industrySystem";
-import { IndustryComponent } from "@game/components/industryComponent";
-import { IndustryNode } from "../../systems/IndustryNode";
-import { World } from "@engine/core/world";
-import { Entity } from "@engine/entities/entity";
-import { DayPassedEvent } from "@engine/lib/events";
-import { IndustryWorkerPool } from "../../systems/industryWorkerPool";
-import { FakeIndustryWorkerPool, createTestColony, createTestIndustryComponent, createMockEntity, IndustryTestRecorder } from "../../systems/__tests__/helpers";
+import { createDeterminismHarness } from "./determinismHarness";
+import { createTestColony } from "../../systems/__tests__/helpers";
 
 vi.mock("../systems/industryWorkerPool", () => {
     return {
@@ -35,28 +28,6 @@ describe("DeterminismHarness", () => {
         harness.cleanup();
     });
 
-    function advanceDay(harness: any, count: number = 1) {
-        for (let i = 0; i < count; i++) {
-            harness.advanceDay(1);
-        }
-    }
-
-    function completeJobsForTick(harness: any, tick: number) {
-        const pendingA = harness.fakePoolA.getPendingJobs();
-        for (const job of pendingA) {
-            if (job.simulationTick === tick) {
-                harness.fakePoolA.completeJob(job.jobId);
-            }
-        }
-
-        const pendingB = harness.fakePoolB.getPendingJobs();
-        for (const job of pendingB) {
-            if (job.simulationTick === tick) {
-                harness.fakePoolB.completeJob(job.jobId);
-            }
-        }
-    }
-
     it("creates harness with two independent systems", () => {
         expect(harness.systemA).toBeDefined();
         expect(harness.systemB).toBeDefined();
@@ -73,39 +44,18 @@ describe("DeterminismHarness", () => {
         expect(harness.worldB.getEntityById("colony-1")).toBeDefined();
     });
 
-    it("advances both systems in sync", () => {
+    it("advances both systems in sync via runSimulation", () => {
         const colony = createTestColony("colony-1");
         harness.addColony("colony-1", colony.industry);
 
-        harness.advanceDay(1);
+        // Run simulation for 1 tick
+        const report = harness.runSimulation(1, ["colony-1"]);
 
-        // Both systems should have tick 1 jobs submitted
-        const jobsA = harness.fakePoolA.getPendingJobs();
-        const jobsB = harness.fakePoolB.getPendingJobs();
-        
-        expect(jobsA.length).toBe(1);
-        expect(jobsB.length).toBe(1);
-        expect(jobsA[0].entityId).toBe("colony-1");
-        expect(jobsB[0].entityId).toBe("colony-1");
-        expect(jobsA[0].simulationTick).toBe(1);
-        expect(jobsB[0].simulationTick).toBe(1);
-    });
-
-    it("completes jobs for both systems", () => {
-        const colony = createTestColony("colony-1");
-        harness.addColony("colony-1", colony.industry);
-
-        harness.advanceDay(1);
-
-        // Complete jobs for both systems
-        const jobA = harness.fakePoolA.getPendingJobs()[0];
-        const jobB = harness.fakePoolB.getPendingJobs()[0];
-        
-        harness.fakePoolA.completeJob(jobA.jobId);
-        harness.fakePoolB.completeJob(jobB.jobId);
-
-        // Both should have applied tick 1
-        // The hash recording would capture this
+        // Should have 1 comparison (1 tick * 1 entity)
+        expect(report.comparisons.length).toBe(1);
+        expect(report.comparisons[0].tick).toBe(1);
+        expect(report.comparisons[0].entityId).toBe("colony-1");
+        expect(report.comparisons[0].match).toBe(true);
     });
 
     it("runs full simulation and produces report - SKIPPED: system has double-validation bug", () => {

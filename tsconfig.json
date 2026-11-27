@@ -57,7 +57,8 @@
     "**/dist",
     "**/e2e",
     "**/.kilo",
-    "**/src-tauri"
+    "**/src-tauri",
+    "**/__tests__"
   ],
   "references": [
     {

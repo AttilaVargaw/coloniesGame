@@ -190,10 +190,11 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
         patch?: IndustryTickPatch;
         error?: string;
     }>) => {
-        console.log("Worker outcomes received:", outcomes.length);
-
         const outcomesByEntity = new Map<string, typeof outcomes[0]>();
         for (const outcome of outcomes) {
+            if (outcomesByEntity.has(outcome.entityId)) {
+                console.warn(`[handleWorkerOutcomes] DUPLICATE outcome for entity: ${outcome.entityId} existing: ${outcomesByEntity.get(outcome.entityId)?.jobId} new: ${outcome.jobId}`);
+            }
             outcomesByEntity.set(outcome.entityId, outcome);
         }
 
@@ -228,7 +229,7 @@ export class IndustrySystem extends SystemWithNodes<IndustryNode> {
 
             // Success case
             const patch = outcome.patch!;
-            
+
             // Verify tick matches
             if (inFlightTick !== undefined && inFlightTick !== patch.tick) {
                 console.warn(`Patch tick ${patch.tick} doesn't match in-flight tick ${inFlightTick} for ${entity.id}`);
