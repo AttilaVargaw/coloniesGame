@@ -32,6 +32,9 @@ export class WebglRenderManager {
         this.atmosphereRenderer = new WebGLAtmosphereRenderer(this.viewport)
         this.orbitRenderer = new WebGLOrbitRenderer(this.viewport)
         this.diskRenderer = new WebGLDiskRenderer(this.viewport)
+        
+        // Set up cross-renderer references for surface-atmosphere integration
+        this.sphereRenderer.atmosphereRenderer = this.atmosphereRenderer
     }
 
     addToEngine(engine: Engine) {

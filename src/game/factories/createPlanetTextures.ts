@@ -255,6 +255,37 @@ export function createNormalTexture(baseColor: string, archetype: string = "eart
     return canvas
 }
 
+export function createHeightTexture(baseColor: string, archetype: string = "earth", seedKey?: string): HTMLCanvasElement | OffscreenCanvas {
+    const isEarthLike = archetype === "earth" || archetype === "kobol"
+
+    const { canvas, ctx, data, imageData } = generateTexture(baseColor, archetype, seedKey, (x, y, sx, sy, sz, _data, perm) => {
+        let elevation: number
+        if(isEarthLike) {
+            elevation = computeEarthLikeElevation(sx, sy, sz, perm)
+        } else {
+            elevation = sampleFbm3d(sx * noiseScale, sy * noiseScale, sz * noiseScale, perm, 0.4, 5)
+            elevation = (elevation + 1) / 2
+        }
+
+        // Pack elevation into RGB for higher precision (16-bit effective)
+        // R = high bits, G = low bits, B = 0
+        const elevScaled = Math.floor(elevation * 65535)
+        const r = (elevScaled >> 8) & 0xFF
+        const g = elevScaled & 0xFF
+        const b = 0
+
+        const idx = (y * textureSize + x) * 4
+        _data[idx] = r
+        _data[idx + 1] = g
+        _data[idx + 2] = b
+        _data[idx + 3] = 255
+    })
+
+    ctx.putImageData(imageData, 0, 0)
+
+    return canvas
+}
+
 const ringTextureSize = 2048
 
 export function createRingTexture(baseColor: string, archetype: string = "saturn", seedKey?: string, innerRadius?: number, outerRadius?: number): HTMLCanvasElement | OffscreenCanvas {

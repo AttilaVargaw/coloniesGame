@@ -21,9 +21,8 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["instanceNormalMatrix", "aInstanceNormalMatrix"],
         ["instanceLightDir", "aInstanceLightDir"],
         ["instanceLightColor", "aInstanceLightColor"],
-        ["instanceTexOffset", "aInstanceTexOffset"],
-        ["instanceTexScale", "aInstanceTexScale"],
-        ["instanceEmissiveCloud", "aInstanceEmissiveCloud"],
+        ["instanceTexTransform", "aInstanceTexTransform"],
+        ["instanceEmissiveCloudRotation", "aInstanceEmissiveCloudRotation"],
         ["instanceTilt", "aInstanceTilt"],
     ], [
         ["view", "uView"],
@@ -35,8 +34,10 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["roughness", "uRoughness"],
         ["cloudTexture", "uCloudTexture"],
         ["normalMap", "uNormalMap"],
+        ["heightMap", "uHeightMap"],
         ["tintColor", "uTintColor"],
         ["tintAlpha", "uTintAlpha"],
         ["hdrMode", "uHdrMode"],
+        ["atmosphereTransmittance", "uAtmosphereTransmittance"],
     ])
 }

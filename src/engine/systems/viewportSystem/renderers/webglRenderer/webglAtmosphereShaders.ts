@@ -12,6 +12,8 @@ in vec3 aInstanceLightDir;
 in vec3 aInstanceLightColor;
 in vec4 aInstanceAtmosParams; // thickness, planetRadius, rayleigh, scaleHeight
 in vec3 aInstanceSkyColor;
+in vec4 aInstanceMieParams; // x=mieStrength, y=mieAnisotropy, z=multipleScatterStrength, w=unused
+in vec3 aInstancePlanetCenter;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -23,6 +25,8 @@ out vec3 vLightColor;
 out vec3 vWorldPos;
 out vec4 vAtmosParams;
 out vec3 vSkyColor;
+out vec4 vMieParams; // x=mieStrength, y=mieAnisotropy, z=multipleScatterStrength, w=unused
+out vec3 vPlanetCenter;
 
 void main() {
     vec4 worldPos = aInstanceModel * vec4(aPosition, 1.0);
@@ -32,11 +36,13 @@ void main() {
     vWorldPos = worldPos.xyz;
     vAtmosParams = aInstanceAtmosParams;
     vSkyColor = aInstanceSkyColor;
+    vMieParams = aInstanceMieParams;
+    vPlanetCenter = aInstancePlanetCenter;
     gl_Position = uProjection * uView * worldPos;
 }`;
 
 const ATMOSPHERE_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
+precision highp float;
 
 ${PI}
 
@@ -46,20 +52,238 @@ in vec3 vLightColor;
 in vec3 vWorldPos;
 in vec4 vAtmosParams; // thickness, planetRadius, rayleigh, scaleHeight
 in vec3 vSkyColor;
+in vec4 vMieParams; // x=mieStrength, y=mieAnisotropy, z=multipleScatterStrength, w=unused
+in vec3 vPlanetCenter;
 
 uniform vec3 uCameraPosition;
-uniform float uHdrMode;
+uniform int uQualityLevel; // 0=low, 1=medium, 2=high, 3=ultra
 
 layout(location = 0) out vec4 fragColor;
 
 // Rayleigh scattering coefficients (wavelength dependent: blue scatters more)
 vec3 rayleighCoefficients(vec3 skyColor) {
-    // Blue channel scatters strongest, red weakest
-    return vec3(0.2, 0.5, 0.8) * skyColor;
+    // Proper wavelength-dependent Rayleigh scattering (λ^-4)
+    // Approximate wavelengths for RGB: 650nm (red), 550nm (green), 450nm (blue)
+    // Scattering coefficient ∝ 1/λ^4
+    // Normalized so green = 1.0
+    // Red: (550/650)^4 ≈ 0.57, Green: 1.0, Blue: (550/450)^4 ≈ 2.32
+    vec3 wavelengthRatios = vec3(0.57, 1.0, 2.32);
+    return wavelengthRatios * skyColor;
 }
 
 float rayleighPhase(float cosTheta) {
     return (3.0 / (16.0 * PI)) * (1.0 + cosTheta * cosTheta);
+}
+
+// Henyey-Greenstein phase function for Mie scattering (normalized)
+float miePhase(float cosTheta, float g) {
+    float denom = 1.0 + g * g - 2.0 * g * cosTheta;
+    denom = max(denom, 0.001);
+    return (1.0 - g * g) / (4.0 * PI * pow(denom, 1.5));
+}
+
+// Exponential density falloff
+float atmosphereDensity(float altitude, float scaleHeight) {
+    return exp(-max(altitude, 0.0) / scaleHeight);
+}
+
+// Ray-sphere intersection: returns true if ray intersects sphere
+// Outputs tNear and tFar (entry and exit distances along ray)
+bool intersectSphere(vec3 rayOrigin, vec3 rayDir, float sphereRadius, out float tNear, out float tFar) {
+    float b = 2.0 * dot(rayOrigin, rayDir);
+    float c = dot(rayOrigin, rayOrigin) - sphereRadius * sphereRadius;
+    float disc = b * b - 4.0 * c;
+    if(disc < 0.0) return false;
+    float sqrtDisc = sqrt(disc);
+    tNear = (-b - sqrtDisc) * 0.5;
+    tFar = (-b + sqrtDisc) * 0.5;
+    return true;
+}
+
+// Sample density at a point along the ray (in planet-relative coordinates)
+float sampleDensity(vec3 point, float planetRadius, float thickness, float scaleHeight) {
+    float r = length(point);
+    float altitude = r - planetRadius;
+    if(altitude < 0.0 || altitude > thickness) return 0.0;
+    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
+    return atmosphereDensity(altitude, sh);
+}
+
+// Compute light transmittance from a sample point to the sun
+// Optimized: uses analytic approximation for light path through atmosphere
+float computeLightTransmittance(
+    vec3 samplePos, vec3 lightDir, vec3 planetCenter,
+    float planetRadius, float thickness, float scaleHeight,
+    float rayleigh, float mieStrength, int lightSamples
+) {
+    float outerRadius = planetRadius + thickness;
+    
+    float tLightNear, tLightFar;
+    if(!intersectSphere(samplePos - planetCenter, lightDir, outerRadius, tLightNear, tLightFar)) {
+        return 1.0; // No atmosphere intersection
+    }
+    
+    // Check for planet intersection - robust handling
+    float tLightPlanetNear, tLightPlanetFar;
+    bool hitPlanet = intersectSphere(samplePos - planetCenter, lightDir, planetRadius, tLightPlanetNear, tLightPlanetFar);
+    
+    // If ray exits the planet sphere before reaching outer atmosphere, it's in shadow
+    if(hitPlanet && tLightPlanetFar > 0.0 && tLightPlanetNear < tLightFar) {
+        return 0.0;
+    }
+    
+    // Clamp to valid range
+    float tStart = max(tLightNear, 0.0);
+    float tEnd = tLightFar;
+    float lightLength = max(tEnd - tStart, 0.0);
+    
+    if(lightLength <= 0.0) return 1.0;
+    
+    // Use analytic approximation for light optical depth based on altitude
+    // This avoids expensive ray marching for every view sample
+    float r = length(samplePos - planetCenter);
+    float altitude = r - planetRadius;
+    
+    // Scale height for light path
+    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
+    
+    // Optical depth along light path through atmosphere
+    // Approximation: integrate density along straight line through exponential atmosphere
+    // This is much faster than ray marching and gives good visual results
+    float densityAtSample = sampleDensity(samplePos - planetCenter, planetRadius, thickness, scaleHeight);
+    
+    // Light path length through atmosphere (approximated)
+    // For a spherical atmosphere, the light path length depends on the angle
+    float cosLightAngle = dot(lightDir, normalize(samplePos - planetCenter));
+    float lightPathLength = lightLength * max(cosLightAngle, 0.0) + lightLength * 0.5;
+    
+    // Use Chapman function approximation for exponential atmosphere
+    // For simplicity, use density-weighted path length
+    float avgDensity = densityAtSample * 0.5; // Approximate average density along path
+    
+    float lightOpticalDepthR = avgDensity * lightPathLength * rayleigh;
+    float lightOpticalDepthM = avgDensity * lightPathLength * mieStrength;
+    
+    // For low quality, use even simpler approximation
+    if(lightSamples <= 2) {
+        return exp(-lightOpticalDepthR - lightOpticalDepthM);
+    }
+    
+    // Higher quality: use actual ray marching
+    lightOpticalDepthR = 0.0;
+    lightOpticalDepthM = 0.0;
+    
+    for(int j = 0; j < lightSamples; j++) {
+        float lt = (float(j) + 0.5) / float(lightSamples) * lightLength + tStart;
+        vec3 lightSamplePos = samplePos + lightDir * lt;
+        float lightDensity = sampleDensity(lightSamplePos - planetCenter, planetRadius, thickness, scaleHeight);
+        if(lightDensity <= 0.0) continue;
+        float lightDt = lightLength / float(lightSamples);
+        lightOpticalDepthR += lightDensity * lightDt * rayleigh;
+        lightOpticalDepthM += lightDensity * lightDt * mieStrength;
+    }
+    
+    return exp(-lightOpticalDepthR - lightOpticalDepthM);
+}
+
+// Ray march through atmosphere to calculate integrated optical depth and scattering
+// Returns (transmission, scatteredRadiance)
+void integrateAtmosphere(
+    vec3 rayOrigin, vec3 rayDir, vec3 planetCenter,
+    float planetRadius, float thickness, float scaleHeight,
+    float rayleigh, float mieStrength, float mieAnisotropy,
+    vec3 vLightDir, vec3 vLightColor, vec3 vSkyColor,
+    int viewSamples, int lightSamples,
+    out float transmission, out vec3 scatteredRadiance
+) {
+    float outerRadius = planetRadius + thickness;
+    
+    float tNear, tFar;
+    if(!intersectSphere(rayOrigin - planetCenter, rayDir, outerRadius, tNear, tFar)) {
+        transmission = 1.0;
+        scatteredRadiance = vec3(0.0);
+        return;
+    }
+    
+    // Clamp to valid range
+    tNear = max(tNear, 0.0);
+    
+    // Check for planet intersection
+    float tPlanetNear, tPlanetFar;
+    bool hitPlanet = intersectSphere(rayOrigin - planetCenter, rayDir, planetRadius, tPlanetNear, tPlanetFar);
+    if(hitPlanet && tPlanetNear > tNear) {
+        tFar = min(tFar, tPlanetNear);
+    }
+    
+    float viewLength = max(tFar - tNear, 0.0);
+    if(viewLength <= 0.0) {
+        transmission = 1.0;
+        scatteredRadiance = vec3(0.0);
+        return;
+    }
+    
+    // Rayleigh coefficients
+    vec3 rayleighCoeff = rayleighCoefficients(vSkyColor);
+    float g = mieAnisotropy;
+    
+    // Phase functions
+    float cosTheta = dot(-rayDir, vLightDir);
+    float phaseR = rayleighPhase(cosTheta);
+    float phaseM = miePhase(cosTheta, g);
+    
+    // Accumulate view optical depth and scattering
+    float viewOpticalDepthR = 0.0;
+    float viewOpticalDepthM = 0.0;
+    vec3 totalScattered = vec3(0.0);
+    
+    // View ray integration
+    for(int i = 0; i < viewSamples; i++) {
+        float t = (float(i) + 0.5) / float(viewSamples) * viewLength + tNear;
+        vec3 samplePos = rayOrigin + rayDir * t;
+        vec3 planetRelPos = samplePos - planetCenter;
+        float density = sampleDensity(planetRelPos, planetRadius, thickness, scaleHeight);
+        
+        if(density <= 0.0) continue;
+        
+        float dt = viewLength / float(viewSamples);
+        
+        // Calculate transmittance from camera to this sample
+        float viewTransR = exp(-viewOpticalDepthR);
+        float viewTransM = exp(-viewOpticalDepthM);
+        float T_view = viewTransR * viewTransM;
+        
+        // Calculate transmittance from this sample to the sun
+        float T_light = computeLightTransmittance(
+            samplePos, vLightDir, planetCenter,
+            planetRadius, thickness, scaleHeight,
+            rayleigh, mieStrength, lightSamples
+        );
+        
+        // Apply sunset tint based on light path optical depth
+        // sunsetFactor increases as light travels through more atmosphere
+        float sunsetFactor = smoothstep(0.0, 3.0, -log(max(T_light, 0.001)));
+        
+        // Wavelength-dependent sunset: blue extinguishes faster than red
+        // Rayleigh extinction is stronger for blue, so transmitted light reddens
+        vec3 extinctionRatios = vec3(0.57, 1.0, 2.32); // Same as Rayleigh scattering ratios
+        vec3 sunsetTint = vec3(1.0, 0.7, 0.3) * (1.0 + extinctionRatios * 0.3);
+        vec3 lightColorTinted = mix(vLightColor, vLightColor * sunsetTint, sunsetFactor * 0.6);
+        
+        // In-scattering: T_view * T_light * density * phase * coeff * dt
+        float scatterWeight = T_view * T_light * density * dt;
+        totalScattered += scatterWeight * lightColorTinted * (
+            rayleighCoeff * phaseR * rayleigh + 
+            vec3(0.95, 0.95, 1.0) * phaseM * mieStrength
+        );
+        
+        // Accumulate view optical depth for next sample
+        viewOpticalDepthR += density * dt * rayleigh;
+        viewOpticalDepthM += density * dt * mieStrength;
+    }
+    
+    // Final transmission from camera to fragment
+    transmission = exp(-viewOpticalDepthR - viewOpticalDepthM);
+    scatteredRadiance = totalScattered;
 }
 
 void main() {
@@ -74,66 +298,97 @@ void main() {
 
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
-    float NdotV = dot(normal, viewDir);
-    float NdotL = dot(normal, vLightDir);
-
-    float r = length(vWorldPos);
-    float altitude = (r - planetRadius) / thickness;
-    altitude = clamp(altitude, 0.0, 1.0);
+    
+    // Calculate altitude relative to planet center (not world origin!)
+    vec3 planetRelativePos = vWorldPos - vPlanetCenter;
+    float r = length(planetRelativePos);
+    float altitude = r - planetRadius;
+    altitude = clamp(altitude, 0.0, thickness);
 
     float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
-    // Exponential density falloff with scale height
-    float density = exp(-altitude * (thickness / sh));
+    float density = atmosphereDensity(altitude, sh);
 
-    float fresnel = pow(1.0 - abs(NdotV), 5.0);
+    // Calculate view direction from camera to fragment
+    vec3 camToFrag = vWorldPos - uCameraPosition;
+    float camDist = length(camToFrag);
+    
+    // Handle camera inside atmosphere (avoid division by zero)
+    vec3 viewRayDir = camDist > 0.001 ? camToFrag / camDist : -viewDir;
+    bool cameraInside = camDist < planetRadius + thickness;
 
-    float cosTheta = dot(-viewDir, vLightDir);
-
-    // Rayleigh phase
-    float phaseR = rayleighPhase(cosTheta);
-
-    // Mie (Henyey-Greenstein) forward scattering - whitish halo toward the sun
-    float g = 0.76;
-    float denom = 1.0 + g * g - 2.0 * g * cosTheta;
-    denom = max(denom, 0.001);
-    float phaseM = (1.0 - g * g) / pow(denom, 1.5);
-    phaseM = clamp(phaseM, 0.0, 4.0);
-
-    float slant = 1.0 / max(abs(NdotV), 0.02);
-
-    // Wavelength-dependent Rayleigh: blue scatters more than red
-    vec3 rayleighCoeff = rayleighCoefficients(vSkyColor);
-
-    // Combined optical depth (Rayleigh + Mie)
-    float opticalDepth = density * slant * (rayleigh * 0.6 + 0.15);
-    float transmission = exp(-opticalDepth);
-
-    // Night-side dimming: atmosphere above the unlit hemisphere glows much less
-    float dayFactor = mix(0.05, 1.0, pow(max(NdotL, 0.0), 0.4));
-
-    // Sunset shift: when viewing through more atmosphere (grazing), light reddens
-    float sunset = pow(1.0 - max(NdotL, 0.0), 2.0);
-    vec3 sunsetTint = vec3(1.0, 0.7, 0.3); // warm orange/red
-    vec3 lightColorTinted = mix(vLightColor, vLightColor * sunsetTint, sunset * 0.5);
-
-    vec3 scatteredR = rayleighCoeff * lightColorTinted * phaseR * density * rayleigh * 1.8 * (1.0 - transmission) * fresnel;
-    vec3 scatteredM = vec3(0.95, 0.95, 1.0) * lightColorTinted * phaseM * density * 0.30 * (1.0 - transmission) * fresnel;
-    vec3 scattered = (scatteredR + scatteredM) * dayFactor;
-
-    float rim = pow(1.0 - abs(NdotV), 3.0) * 0.5;
-    vec3 color = scattered + vSkyColor * rim * 0.35 * dayFactor;
-
-    float scatter = dot(scattered, vec3(0.333));
-    float alpha = clamp(rim * 1.6 + scatter * 0.5, 0.0, 1.0);
-
-    if(uHdrMode > 0.5) {
-        color *= 2.0;
-        fragColor = vec4(color, alpha);
+    // Quality settings based on uniform
+    // 0=low (4 view, 2 light), 1=medium (8 view, 4 light), 2=high (16 view, 8 light), 3=ultra (24 view, 12 light)
+    int viewSamples;
+    int lightSamples;
+    if(uQualityLevel <= 0) {
+        viewSamples = 4;
+        lightSamples = 2;
+    } else if(uQualityLevel == 1) {
+        viewSamples = 8;
+        lightSamples = 4;
+    } else if(uQualityLevel == 2) {
+        viewSamples = 16;
+        lightSamples = 8;
     } else {
-        color = color / (color + vec3(1.0));
-        color = pow(color, vec3(1.0 / 2.2));
-        fragColor = vec4(color, alpha);
+        viewSamples = 24;
+        lightSamples = 12;
     }
+    
+    // Integrate along view ray
+    float transmission;
+    vec3 scatteredRadiance;
+    integrateAtmosphere(
+        uCameraPosition, viewRayDir, vPlanetCenter,
+        planetRadius, thickness, sh,
+        rayleigh, vMieParams.x, vMieParams.y, vLightDir, vLightColor, vSkyColor,
+        viewSamples, lightSamples,
+        transmission, scatteredRadiance
+    );
+
+    // If ray doesn't hit atmosphere, discard
+    if(transmission >= 1.0 && length(scatteredRadiance) < 0.001) {
+        discard;
+    }
+
+    // Day/night based on light transmittance (not surface normal)
+    // The integration calculates T_light per sample; use final transmission as proxy
+    // transmission = T_view, so night side has transmission ~ 1 (no scattering)
+    // Day side has transmission < 1
+    float dayFactor = mix(0.05, 1.0, pow(1.0 - transmission, 0.4));
+
+    // Sunset coloring is already applied in integrateAtmosphere via T_light
+    // No need for additional sunset tinting here
+
+    // Apply day/night factor
+    vec3 scattered = scatteredRadiance * dayFactor;
+    
+    // Improved limb rendering: 
+    // - Limb brightening for backlit atmosphere (forward scattering)
+    // - Limb darkening for front-lit atmosphere
+    float NdotV = dot(normal, viewDir);
+    float limbAngle = abs(NdotV);
+    float limbBrightening = pow(1.0 - limbAngle, 2.0);
+    
+    // Multiple scattering approximation: add a subtle ambient term
+    // This simulates light that has scattered multiple times in the atmosphere
+    // Use the per-planet multipleScatterStrength parameter
+    float multipleScatterFactor = vMieParams.z * (1.0 - transmission) * dayFactor;
+    vec3 multipleScattered = vSkyColor * multipleScatterFactor * limbBrightening;
+    
+    // Use per-planet Mie anisotropy
+    float g = vMieParams.y;
+    
+    // Rim glow at atmosphere edge (subtle)
+    float rim = pow(1.0 - limbAngle, 3.0) * 0.25;
+    vec3 color = scattered + multipleScattered + vSkyColor * rim * 0.15 * dayFactor;
+
+    // Premultiplied alpha: alpha = 1 - T_view (atmosphere opacity)
+    // This gives correct compositing: L_final = L_scatter + T_view * L_background
+    float alpha = clamp(1.0 - transmission, 0.0, 1.0);
+
+    // Output premultiplied linear HDR - let the main pipeline handle tone mapping
+    // The RGB is already multiplied by alpha
+    fragColor = vec4(color * alpha, alpha);
 }`;
 
 
@@ -142,11 +397,13 @@ export interface AtmosphereShaderAttribs extends ShaderProgramAttribs {
     instanceSkyColor: number;
     instanceLightColor: number;
     instanceLightDir: number;
+    instanceMieParams: number;
+    instancePlanetCenter: number;
 }
 
 export interface AtmosphereShaderUniforms extends ShaderProgramUniforms {
     cameraPosition: WebGLUniformLocation | null;
-    hdrMode: WebGLUniformLocation | null;
+    qualityLevel: WebGLUniformLocation | null;
 }
 
 export function createAtmosphereShaderProgram(gl: WebGL2RenderingContext): ShaderProgram<AtmosphereShaderAttribs, AtmosphereShaderUniforms> {
@@ -159,10 +416,12 @@ export function createAtmosphereShaderProgram(gl: WebGL2RenderingContext): Shade
         ["instanceLightColor", "aInstanceLightColor"],
         ["instanceAtmosParams", "aInstanceAtmosParams"],
         ["instanceSkyColor", "aInstanceSkyColor"],
+        ["instanceMieParams", "aInstanceMieParams"],
+        ["instancePlanetCenter", "aInstancePlanetCenter"],
     ], [
         ["view", "uView"],
         ["projection", "uProjection"],
         ["cameraPosition", "uCameraPosition"],
-        ["hdrMode", "uHdrMode"],
+        ["qualityLevel", "uQualityLevel"],
     ])
 }

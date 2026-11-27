@@ -24,6 +24,7 @@ export function SectorRow({
     const laborCosts = industry.sectorLaborCosts?.[sectorKey] ?? 0
     const inputCosts = industry.sectorInputCosts?.[sectorKey] ?? 0
     const utilization = industry.sectorUtilization[sectorKey] ?? 0
+    const _utilization = utilization
     const stopReason = industry.sectorStopReason?.[sectorKey] ?? ""
     const techMultiplier = industry.techMultipliers[sectorKey] ?? 1
 

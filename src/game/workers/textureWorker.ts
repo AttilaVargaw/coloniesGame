@@ -1,7 +1,7 @@
-import { createPlanetTexture, createStarTexture, createNormalTexture, createRoughnessTexture, createCloudTexture, createNightTexture, createRingTexture } from "../factories/createPlanetTextures"
+import { createPlanetTexture, createStarTexture, createNormalTexture, createRoughnessTexture, createCloudTexture, createNightTexture, createRingTexture, createHeightTexture } from "../factories/createPlanetTextures"
 import { PlanetArchetype } from "../factories/helpers"
 
-type TextureType = "planet" | "star" | "normal" | "roughness" | "cloud" | "night" | "ring"
+type TextureType = "planet" | "star" | "normal" | "roughness" | "cloud" | "night" | "ring" | "height"
 
 interface TextureRequest {
     type: "texture"
@@ -38,6 +38,9 @@ self.onmessage = async ({ data: { textureType, baseColor, archetype, seedKey, ha
             break
         case "ring":
             canvas = createRingTexture(baseColor, archetype, seedKey, innerRadius, outerRadius)
+            break
+        case "height":
+            canvas = createHeightTexture(baseColor, archetype, seedKey)
             break
         default:
             throw new Error(`Unknown texture type: ${textureType}`)

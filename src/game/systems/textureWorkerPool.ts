@@ -3,7 +3,7 @@ import { getCachedTexture, setCachedTexture } from "../factories/textureCache";
 
 export interface TextureWorkerMessage {
     type: "texture"
-    textureType: "planet" | "star" | "normal" | "roughness" | "cloud" | "night" | "ring"
+    textureType: "planet" | "star" | "normal" | "roughness" | "cloud" | "night" | "ring" | "height"
     baseColor: string
     archetype?: string
     seedKey?: string

@@ -22,7 +22,6 @@ import {
     TestTubes,
     Building2,
     Recycle,
-    Landmark,
     Palmtree,
 } from "lucide-react"
 import { InfantryFightingVehicle } from "./InfantryFightingVehicle";

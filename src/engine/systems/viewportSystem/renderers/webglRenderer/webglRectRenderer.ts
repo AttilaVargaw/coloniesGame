@@ -41,7 +41,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     private nextTextureKey = 0
     private readonly textureCache = new Map<string, TextureSource>()
     private projection = mat4.create()
-    private readonly MAX_RECT_INSTANCES = 256
+    private readonly INITIAL_RECT_CAPACITY = 256
     private rectInstancePool: Float32Array | null = null
     private rectBatchBuffer: Float32Array | null = null
     private readonly pendingInstances: Array<{ page: number; depth: number; offset: number }> = []
@@ -49,14 +49,18 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     private instanceBufferCapacity = 0
 
     private ensureRectCapacity(count: number): void {
-        const needed = count * 17
+        const needed = count * 23
         if(!this.rectInstancePool || this.rectInstancePool.length < needed) {
-            const newSize = Math.max(needed, this.MAX_RECT_INSTANCES * 23)
-            this.rectInstancePool = new Float32Array(newSize)
+            const current = this.rectInstancePool?.length ?? 0
+            this.rectInstancePool = new Float32Array(
+                Math.max(needed, current * 2, this.INITIAL_RECT_CAPACITY * 23)
+            )
         }
         if(!this.rectBatchBuffer || this.rectBatchBuffer.length < needed) {
-            const newSize = Math.max(needed, this.MAX_RECT_INSTANCES * 23)
-            this.rectBatchBuffer = new Float32Array(newSize)
+            const current = this.rectBatchBuffer?.length ?? 0
+            this.rectBatchBuffer = new Float32Array(
+                Math.max(needed, current * 2, this.INITIAL_RECT_CAPACITY * 23)
+            )
         }
     }
 
@@ -70,8 +74,8 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
         this.initBuffers()
         this.initInstanceBuffer()
 
-        this.rectInstancePool = new Float32Array(this.MAX_RECT_INSTANCES * 23)
-        this.rectBatchBuffer = new Float32Array(this.MAX_RECT_INSTANCES * 23)
+        this.rectInstancePool = new Float32Array(this.INITIAL_RECT_CAPACITY * 23)
+        this.rectBatchBuffer = new Float32Array(this.INITIAL_RECT_CAPACITY * 23)
 
         this.atlas = new WebGLTextureAtlas(1024, 256)
         const whiteCanvas = getPlatform().createCanvas()
@@ -211,7 +215,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
                 }
             }
 
-            if(this.pendingInstances.length >= this.MAX_RECT_INSTANCES) {
+            if(this.pendingInstances.length >= this.INITIAL_RECT_CAPACITY) {
                 this.ensureRectCapacity(this.pendingInstances.length + 1)
             }
 
@@ -286,7 +290,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
             instances.sort((a, b) => b.depth - a.depth)
 
             const totalFloats = instances.length * 23
-            this.rectBatchBuffer = growFloatPool(this.rectBatchBuffer, totalFloats, this.MAX_RECT_INSTANCES * 23)
+            this.rectBatchBuffer = growFloatPool(this.rectBatchBuffer, totalFloats, this.INITIAL_RECT_CAPACITY * 23)
             const batch = this.rectBatchBuffer!.subarray(0, totalFloats)
             for(let i = 0; i < instances.length; i++) {
                 batch.set(this.rectInstancePool!.subarray(instances[i].offset, instances[i].offset + 23), i * 23)
@@ -375,6 +379,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
             if(this.shader) this.gl.deleteProgram(this.shader.program)
             if(this.quadBuffer) this.gl.deleteBuffer(this.quadBuffer)
             if(this.quadIndexBuffer) this.gl.deleteBuffer(this.quadIndexBuffer)
+            if(this.instanceBuffer) this.gl.deleteBuffer(this.instanceBuffer)
             if(this.atlas) this.atlas.dispose(this.gl)
         }
         this.parseColorCache.clear()

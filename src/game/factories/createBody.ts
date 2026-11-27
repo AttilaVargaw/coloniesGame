@@ -356,10 +356,11 @@ export async function createBody({
                 const dayBitmap = await pool.generate("star", marker.color, undefined, name)
                 body.addComponent(new TextureComponent({ day: dayBitmap, animationSpeed: 0.5, id: name }))
             } else if(archetype !== "baricenter") {
-                const [dayBitmap, roughnessBitmap, normalBitmap] = await Promise.all([
+                const [dayBitmap, roughnessBitmap, normalBitmap, heightBitmap] = await Promise.all([
                     pool.generate("planet", marker.color, archetype, name),
                     pool.generate("roughness", marker.color, archetype, name),
                     pool.generate("normal", marker.color, archetype, name, hasAtmosphere.has(archetype)),
+                    pool.generate("height", marker.color, archetype, name),
                 ])
 
                 const [nightBitmap, cloudBitmap] = await Promise.all([
@@ -376,7 +377,7 @@ export async function createBody({
                     meshIndex = (Math.abs(h) % 8) + 1
                 }
 
-                body.addComponent(new TextureComponent({ day: dayBitmap, night: nightBitmap, roughness: roughnessBitmap, cloud: cloudBitmap, normal: normalBitmap, animationSpeed: 0.2, id: name, meshIndex, tilt: axialTilt, tiltAxis: axialTiltAxis }))
+                body.addComponent(new TextureComponent({ day: dayBitmap, night: nightBitmap, roughness: roughnessBitmap, cloud: cloudBitmap, normal: normalBitmap, height: heightBitmap, animationSpeed: 0.2, id: name, meshIndex, tilt: axialTilt, tiltAxis: axialTiltAxis }))
                 body.addComponent(new RotationComponent(0, generateRandomNumber(0.05, 0.2)))
 
                 if(hasAtmosphere.has(archetype)) {

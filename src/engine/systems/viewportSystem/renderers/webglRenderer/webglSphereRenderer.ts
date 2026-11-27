@@ -17,6 +17,7 @@ import Camera from "@/lib/camera"
 import { ProjectedPoint } from "@/lib/camera"
 import { vec3, mat4, mat3 } from "gl-matrix"
 import chroma from "chroma-js"
+import { WebGLAtmosphereRenderer } from "./webglAtmosphereRenderer"
 import {
     setupInstancedAttrib,
     resetInstancedAttrib,
@@ -34,11 +35,13 @@ type Group = {
     roughnessPage: number;
     cloudPage: number;
     normalPage: number;
+    heightPage: number;
     paletteR: number;
     paletteG: number;
     paletteB: number;
     page?: number;
     meshIndex: number;
+    entityId: string;
 }
 
 export class WebGLSphereNode extends RenderableNode {
@@ -70,6 +73,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private roughnessAtlas!: WebGLTextureAtlas
     private cloudAtlas!: WebGLTextureAtlas
     private normalAtlas!: WebGLTextureAtlas
+    private heightAtlas!: WebGLTextureAtlas
     private readonly MAX_SPHERE_INSTANCES = 256
     private sphereInstancePool: Float32Array | null = null
     private sphereBatchBuffer: Float32Array | null = null
@@ -98,37 +102,27 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private bloomHdrEnabled = false // Tracks HDR state when bloom framebuffers were last created
     private hdrFramebuffer: WebGLFramebuffer | null = null
     private hdrTexture: WebGLTexture | null = null
+    // Reference to atmosphere renderer for surface-atmosphere integration
+    public atmosphereRenderer: WebGLAtmosphereRenderer | null = null
     private bloomResultTexture: WebGLTexture | null = null
     private view = mat4.create()
     private projection = mat4.create()
     private static readonly MAX_BLOOM_DIMENSION = 1024
 
     drawNodes(): void {
-        if(!this.engine || !this.atlas || !this.gl || !this.shader || !this.viewportSystem.camera) {
+        if(!this.engine || !this.gl || !this.shader || !this.viewportSystem.camera) {
             return
         }
 
-        this.pendingInstances.length = 0
-        this.groupsMap.clear()
-        const gl = this.gl
-
-        const showCheckerPattern = this.engine?.getDebugManager().debugflags.showCheckerPattern
-        if(showCheckerPattern !== undefined && showCheckerPattern !== this._lastShowCheckerPattern) {
-            this._lastShowCheckerPattern = showCheckerPattern
-
-            if(gl) {
-                this.atlas?.dispose(gl)
-                this.nightAtlas?.dispose(gl)
-                this.roughnessAtlas?.dispose(gl)
-                this.cloudAtlas?.dispose(gl)
-                this.normalAtlas?.dispose(gl)
-            }
-
+        // Lazy initialize atlases if not yet created
+        if(!this.atlas) {
+            // const gl = this.gl
             this.atlas = new WebGLTextureAtlas(1024, 512)
             this.nightAtlas = new WebGLTextureAtlas(1024, 512)
             this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
             this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
             this.normalAtlas = new WebGLTextureAtlas(1024, 512)
+            this.heightAtlas = new WebGLTextureAtlas(1024, 512)
             this.cellIndexCache.clear()
             const whiteCanvas = getPlatform().createCanvas()
             whiteCanvas.width = 1
@@ -152,6 +146,68 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             flatCtx.fillStyle = "#8080ff"
             flatCtx.fillRect(0, 0, 1, 1)
             this.normalAtlas.addTexture("__flat__", flatNormal)
+            const flatHeight = getPlatform().createCanvas()
+            flatHeight.width = 1
+            flatHeight.height = 1
+            const flatHeightCtx = flatHeight.getContext("2d")!
+            flatHeightCtx.fillStyle = "#808080"
+            flatHeightCtx.fillRect(0, 0, 1, 1)
+            this.heightAtlas.addTexture("__flat__", flatHeight)
+        }
+
+        this.pendingInstances.length = 0
+        this.groupsMap.clear()
+        const gl = this.gl
+
+        const showCheckerPattern = this.engine?.getDebugManager().debugflags.showCheckerPattern
+        if(showCheckerPattern !== undefined && showCheckerPattern !== this._lastShowCheckerPattern) {
+            this._lastShowCheckerPattern = showCheckerPattern
+
+            if(gl) {
+                this.atlas?.dispose(gl)
+                this.nightAtlas?.dispose(gl)
+                this.roughnessAtlas?.dispose(gl)
+                this.cloudAtlas?.dispose(gl)
+                this.normalAtlas?.dispose(gl)
+                this.heightAtlas?.dispose(gl)
+            }
+
+            this.atlas = new WebGLTextureAtlas(1024, 512)
+            this.nightAtlas = new WebGLTextureAtlas(1024, 512)
+            this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
+            this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
+            this.normalAtlas = new WebGLTextureAtlas(1024, 512)
+            this.heightAtlas = new WebGLTextureAtlas(1024, 512)
+            this.cellIndexCache.clear()
+            const whiteCanvas = getPlatform().createCanvas()
+            whiteCanvas.width = 1
+            whiteCanvas.height = 1
+            const whiteCtx = whiteCanvas.getContext("2d")!
+            whiteCtx.fillStyle = "#ffffff"
+            whiteCtx.fillRect(0, 0, 1, 1)
+            this.nightAtlas.addTexture("__white__", whiteCanvas)
+            this.nightAtlas.addTexture("__black__", this.getBlackCanvas())
+            const midGray = getPlatform().createCanvas()
+            midGray.width = 1
+            midGray.height = 1
+            const midCtx = midGray.getContext("2d")!
+            midCtx.fillStyle = "#808080"
+            midCtx.fillRect(0, 0, 1, 1)
+            this.roughnessAtlas.addTexture("__mid__", midGray)
+            const flatNormal = getPlatform().createCanvas()
+            flatNormal.width = 1
+            flatNormal.height = 1
+            const flatCtx = flatNormal.getContext("2d")!
+            flatCtx.fillStyle = "#8080ff"
+            flatCtx.fillRect(0, 0, 1, 1)
+            this.normalAtlas.addTexture("__flat__", flatNormal)
+            const flatHeight = getPlatform().createCanvas()
+            flatHeight.width = 1
+            flatHeight.height = 1
+            const flatHeightCtx = flatHeight.getContext("2d")!
+            flatHeightCtx.fillStyle = "#808080"
+            flatHeightCtx.fillRect(0, 0, 1, 1)
+            this.heightAtlas.addTexture("__flat__", flatHeight)
         }
 
 
@@ -230,6 +286,22 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 normalPage = normalAtlasEntry.page
             }
 
+            const heightSource = node.texture.height
+            let heightAtlasEntry: AtlasEntry | undefined
+            let heightPage = 0
+            if(showCheckerPattern) {
+                heightAtlasEntry = this.heightAtlas.getOrCreateEntry("__checker__", createCheckerPatternCanvas())
+                heightPage = heightAtlasEntry.page
+            } else if(heightSource) {
+                const heightKey = `${node.entity.id}_height`
+                heightAtlasEntry = this.heightAtlas.getOrCreateEntry(heightKey, heightSource)
+                heightPage = heightAtlasEntry.page
+            } else {
+                // Fallback to flat height map (no terrain variation)
+                heightAtlasEntry = this.heightAtlas.getOrCreateEntry("__flat__", this.getBlackCanvas())
+                heightPage = heightAtlasEntry.page
+            }
+
             const { worldPos } = this.getProjected(node)
             const screenRadius = node.radius.radius * projected.scale
             if(
@@ -293,12 +365,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             pool.set(normalMatrix, poolOffset + 16)
             pool.set(lightDir, poolOffset + 25)
             pool.set(starColor, poolOffset + 28)
-            pool.set([atlasEntry.u0, atlasEntry.v0], poolOffset + 31)
-            pool.set([atlasEntry.u1 - atlasEntry.u0, atlasEntry.v1 - atlasEntry.v0], poolOffset + 33)
-            pool.set([node.color.emitLight ? 1.0 : 0.0, cloudPage, node.texture.rotation ?? 0], poolOffset + 35)
-            pool.set([normalPage], poolOffset + 38)
-            pool.set([node.texture.tiltAxis?.[0] ?? 0, node.texture.tiltAxis?.[1] ?? 0, node.texture.tiltAxis?.[2] ?? 1], poolOffset + 39)
-            pool.set([node.texture.tilt ?? 0], poolOffset + 42)
+            // texTransform: u0, v0, u1-u0, v1-v0 (vec4)
+            pool.set([atlasEntry.u0, atlasEntry.v0, atlasEntry.u1 - atlasEntry.u0, atlasEntry.v1 - atlasEntry.v0], poolOffset + 31)
+            // emissiveCloudRotation: emitLight, cloudPage, rotation, normalPage (vec4)
+            pool.set([node.color.emitLight ? 1.0 : 0.0, cloudPage, node.texture.rotation ?? 0, normalPage], poolOffset + 35)
+            // tilt: tiltAxis.x, tiltAxis.y, tiltAxis.z, tilt (vec4)
+            pool.set([node.texture.tiltAxis?.[0] ?? 0, node.texture.tiltAxis?.[1] ?? 0, node.texture.tiltAxis?.[2] ?? 1, node.texture.tilt ?? 0], poolOffset + 39)
 
             this.pendingInstances.push({
                 page: atlasEntry.page,
@@ -308,10 +380,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 roughnessPage: roughnessAtlasEntry?.page ?? 0,
                 cloudPage,
                 normalPage,
+                heightPage,
                 meshIndex: node.texture.meshIndex ?? 0,
                 paletteR: paletteRgb.r / 255,
                 paletteG: paletteRgb.g / 255,
-                paletteB: paletteRgb.b / 255
+                paletteB: paletteRgb.b / 255,
+                entityId: node.entity.id
             })
         }
 
@@ -327,7 +401,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         const groups = this.groupsMap
         groups.clear()
         for(const inst of this.pendingInstances) {
-            const key = `${inst.meshIndex}:${inst.page}:${inst.nightPage}:${inst.roughnessPage}:${inst.cloudPage}:${inst.normalPage}`
+            const key = `${inst.meshIndex}:${inst.page}:${inst.nightPage}:${inst.roughnessPage}:${inst.cloudPage}:${inst.normalPage}:${inst.heightPage}`
             let group = groups.get(key)
             if(!group) {
                 group = []
@@ -426,6 +500,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         sortedGroups: SortedGroups,
         camera: Camera
     ): void {
+        // Save GL state
+        const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST)
+        const cullFaceWasEnabled = gl.isEnabled(gl.CULL_FACE)
+
         gl.bindFramebuffer(gl.FRAMEBUFFER, targetFramebuffer)
         if(targetFramebuffer) {
             gl.viewport(0, 0, width, height)
@@ -457,6 +535,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         let lastRoughnessPage = -1
         let lastCloudPage = -1
         let lastNormalPage = -1
+        let lastHeightPage = -1
 
         gl.enable(gl.DEPTH_TEST)
         gl.enable(gl.CULL_FACE)
@@ -468,7 +547,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         for(const [key, instances] of sortedGroups) {
             instances.sort((a, b) => b.depth - a.depth)
 
-            const [meshIndex, dayPage, nightPage, roughnessPage, cloudPage, normalPage] = key.split(':').map(Number)
+            const [meshIndex, dayPage, nightPage, roughnessPage, cloudPage, normalPage, heightPage] = key.split(':').map(Number)
             const mesh = this.sphereMeshData[meshIndex]
             if(!mesh) continue
 
@@ -501,16 +580,26 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             setupInstancedAttrib(gl, normalMatrixLoc + 2, 3, 22 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceLightDir, 3, 25 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceLightColor, 3, 28 * 4, instanceStride)
-            setupInstancedAttrib(gl, shader.attribs.instanceTexOffset, 2, 31 * 4, instanceStride)
-            setupInstancedAttrib(gl, shader.attribs.instanceTexScale, 2, 33 * 4, instanceStride)
-            setupInstancedAttrib(gl, shader.attribs.instanceEmissiveCloud, 3, 35 * 4, instanceStride)
+            setupInstancedAttrib(gl, shader.attribs.instanceTexTransform, 4, 31 * 4, instanceStride)
+            setupInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation, 4, 35 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceTilt, 4, 39 * 4, instanceStride)
+
+            // Update atmosphere uniforms per group (per planet)
+            // Use first instance in group to get atmosphere parameters
+            if(instances.length > 0) {
+                // We need to find the corresponding atmosphere instance
+                // For now, use the atmosphere renderer's cached values
+                // In the future, we could pack atmosphere params in the sphere instance data
+                const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittance?.() ?? 1.0
+                gl.uniform1f(shader.uniforms.atmosphereTransmittance, atmosphereTransmittance)
+            }
 
             lastDayPage = bindPageTexture(gl, this.atlas.getTextures(gl), dayPage, 0, shader.uniforms.texture, lastDayPage)
             lastNightPage = bindPageTexture(gl, this.nightAtlas.getTextures(gl), nightPage, 1, shader.uniforms.nightTexture, lastNightPage)
             lastRoughnessPage = bindPageTexture(gl, this.roughnessAtlas.getTextures(gl), roughnessPage, 2, shader.uniforms.roughness, lastRoughnessPage)
             lastCloudPage = bindPageTexture(gl, this.cloudAtlas.getTextures(gl), cloudPage, 3, shader.uniforms.cloudTexture, lastCloudPage)
             lastNormalPage = bindPageTexture(gl, this.normalAtlas.getTextures(gl), normalPage, 4, shader.uniforms.normalMap, lastNormalPage)
+            lastHeightPage = bindPageTexture(gl, this.heightAtlas.getTextures(gl), heightPage, 5, shader.uniforms.heightMap, lastHeightPage)
 
             gl.drawElementsInstanced(gl.TRIANGLES, mesh.indexCount, mesh.indexType, 0, instances.length)
         }
@@ -526,10 +615,18 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         resetInstancedAttrib(gl, normalMatrixLoc + 1)
         resetInstancedAttrib(gl, normalMatrixLoc + 2)
         resetInstancedAttrib(gl, shader.attribs.instanceLightDir)
-        resetInstancedAttrib(gl, shader.attribs.instanceTexOffset)
-        resetInstancedAttrib(gl, shader.attribs.instanceTexScale)
+        resetInstancedAttrib(gl, shader.attribs.instanceLightColor)
+        resetInstancedAttrib(gl, shader.attribs.instanceTexTransform)
+        resetInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation)
+        resetInstancedAttrib(gl, shader.attribs.instanceTilt)
         gl.disableVertexAttribArray(shader.attribs.position)
         gl.disableVertexAttribArray(shader.attribs.normal)
+
+        // Restore GL state
+        if(depthTestWasEnabled) gl.enable(gl.DEPTH_TEST)
+        else gl.disable(gl.DEPTH_TEST)
+        if(cullFaceWasEnabled) gl.enable(gl.CULL_FACE)
+        else gl.disable(gl.CULL_FACE)
     }
 
     private renderGpuBloom(
@@ -740,6 +837,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
         this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
         this.normalAtlas = new WebGLTextureAtlas(1024, 512)
+        this.heightAtlas = new WebGLTextureAtlas(1024, 512)
 
         const whiteCanvas = document.createElement("canvas")
         whiteCanvas.width = 1
@@ -763,6 +861,14 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         flatCtx.fillStyle = "#8080ff"
         flatCtx.fillRect(0, 0, 1, 1)
         this.normalAtlas.addTexture("__flat__", flatNormal)
+        // Flat height map (mid-gray = no terrain variation)
+        const flatHeight = document.createElement("canvas")
+        flatHeight.width = 1
+        flatHeight.height = 1
+        const flatHeightCtx = flatHeight.getContext("2d")!
+        flatHeightCtx.fillStyle = "#808080"
+        flatHeightCtx.fillRect(0, 0, 1, 1)
+        this.heightAtlas.addTexture("__flat__", flatHeight)
 
         this.initBuffers()
 
@@ -871,6 +977,17 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             if(this.blurTextureB) this.gl.deleteTexture(this.blurTextureB)
             if(this.quadVao) this.gl.deleteBuffer(this.quadVao)
             if(this.quadIndexBuffer) this.gl.deleteBuffer(this.quadIndexBuffer)
+            // Instance buffer
+            if(this.instanceBuffer) this.gl.deleteBuffer(this.instanceBuffer)
+            // HDR framebuffer and texture
+            if(this.hdrFramebuffer) this.gl.deleteFramebuffer(this.hdrFramebuffer)
+            if(this.hdrTexture) this.gl.deleteTexture(this.hdrTexture)
+            // Texture atlases
+            this.atlas?.dispose(this.gl)
+            this.nightAtlas?.dispose(this.gl)
+            this.roughnessAtlas?.dispose(this.gl)
+            this.cloudAtlas?.dispose(this.gl)
+            this.normalAtlas?.dispose(this.gl)
         }
         return super.removeFromEngine()
     }

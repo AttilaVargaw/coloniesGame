@@ -8,6 +8,7 @@ export type TextureComponentOptions = {
     roughness?: TextureSource;
     cloud?: TextureSource;
     normal?: TextureSource;
+    height?: TextureSource;
     src?: string;
     svg?: string;
     tint?: string;
@@ -26,6 +27,7 @@ export class TextureComponent extends EntityComponent {
     roughness?: TextureSource;
     cloud?: TextureSource;
     normal?: TextureSource;
+    height?: TextureSource;
     src?: string;
     svg?: string;
     tint?: string;
@@ -44,6 +46,7 @@ export class TextureComponent extends EntityComponent {
         this.roughness = options.roughness;
         this.cloud = options.cloud;
         this.normal = options.normal;
+        this.height = options.height;
         this.src = options.src;
         this.svg = options.svg;
         this.tint = options.tint;
@@ -57,7 +60,7 @@ export class TextureComponent extends EntityComponent {
     }
 
     dispose(): void {
-        for(const key of ["day", "night", "roughness", "cloud", "normal"] as const) {
+        for(const key of ["day", "night", "roughness", "cloud", "normal", "height"] as const) {
             const source = this[key];
             if(source instanceof ImageBitmap) {
                 source.close();

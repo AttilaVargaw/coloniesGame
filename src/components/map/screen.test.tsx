@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, fireEvent } from '@testing-library/react'
 import { Screen } from '@/components/map/screen'
 import { GameContext } from '@/hooks/useGameContext'
-import { ClickEventData, MousedownEvent, MouseupEvent, MousemoveEvent, ContextMenuEvent } from '@/engine/lib/events'
+import { ClickEventData, MousedownEvent, MouseupEvent, MousemoveEvent } from '@/engine/lib/events'
 import React from 'react'
 import type { Engine } from '@engine/core/engine'
 
