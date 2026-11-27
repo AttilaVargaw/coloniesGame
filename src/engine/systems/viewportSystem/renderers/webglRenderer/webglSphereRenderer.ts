@@ -95,6 +95,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private quadIndexCount = 0
     private _showBloom = false
     private hdrEnabled = false
+    private bloomHdrEnabled = false // Tracks HDR state when bloom framebuffers were last created
     private hdrFramebuffer: WebGLFramebuffer | null = null
     private hdrTexture: WebGLTexture | null = null
     private bloomResultTexture: WebGLTexture | null = null
@@ -394,7 +395,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.bloomTexture = gl.createTexture()
 
         gl.bindTexture(gl.TEXTURE_2D, this.bloomTexture)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        // Use RGBA16F for HDR bloom when HDR is supported, otherwise RGBA8
+        if (this.hdrEnabled) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -535,13 +541,14 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
         const settings = this.engine?.getDebugManager()?.bloomSettings ?? { brightness: 1.2, contrast: 2, iterations: 3, alpha: 0.9 }
         const passes = Math.max(1, Math.round(settings.iterations))
-        const intensity = settings.alpha
+        // intensity is now applied in tone mapping pass via uBloomIntensity
 
         const bw = Math.min(WebGLSphereRenderer.MAX_BLOOM_DIMENSION, Math.max(1, Math.floor(gl.canvas.width / 2)))
         const bh = Math.min(WebGLSphereRenderer.MAX_BLOOM_DIMENSION, Math.max(1, Math.floor(gl.canvas.height / 2)))
-        if(bw !== this.bloomWidth || bh !== this.bloomHeight) {
+        if(bw !== this.bloomWidth || bh !== this.bloomHeight || this.hdrEnabled !== this.bloomHdrEnabled) {
             this.createBloomFramebuffer(gl)
             this.createBlurFramebuffers(gl)
+            this.bloomHdrEnabled = this.hdrEnabled
         }
 
         // Extract bright pixels from HDR buffer via fullscreen quad instead of re-drawing all sphere geometry
@@ -553,6 +560,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         gl.useProgram(this.extractBloomShader.program)
         gl.uniform1f(this.extractBloomShader.uniforms.bloomThreshold, this.engine?.getDebugManager()?.bloomSettings?.threshold ?? 0.3)
         gl.uniform1f(this.extractBloomShader.uniforms.bloomKnee, this.engine?.getDebugManager()?.bloomSettings?.knee ?? 0.1)
+        gl.uniform1f(this.extractBloomShader.uniforms.bloomClamp, this.engine?.getDebugManager()?.bloomSettings?.clamp ?? 10.0)
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
         gl.uniform1i(this.extractBloomShader.uniforms.texture, 0)
@@ -573,8 +581,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         // Use sigma from bloom settings or default
         const sigma = this.engine?.getDebugManager()?.bloomSettings?.sigma ?? 2.0
         for(let i = 0; i < passes; i++) {
-            this.renderBlurPass(gl, readTexture, this.blurFramebufferA, [1.0 / this.bloomWidth, 0.0], this.bloomWidth, this.bloomHeight, intensity, sigma)
-            this.renderBlurPass(gl, this.blurTextureA, this.blurFramebufferB, [0.0, 1.0 / this.bloomHeight], this.bloomWidth, this.bloomHeight, intensity, sigma)
+            this.renderBlurPass(gl, readTexture, this.blurFramebufferA, [1.0 / this.bloomWidth, 0.0], this.bloomWidth, this.bloomHeight, sigma)
+            this.renderBlurPass(gl, this.blurTextureA, this.blurFramebufferB, [0.0, 1.0 / this.bloomHeight], this.bloomWidth, this.bloomHeight, sigma)
             readTexture = this.blurTextureB
         }
 
@@ -610,7 +618,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.blurFramebufferA = gl.createFramebuffer()
         this.blurTextureA = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, this.blurTextureA)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        // Use RGBA16F for HDR blur when HDR is supported, otherwise RGBA8
+        if (this.hdrEnabled) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -621,7 +634,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.blurFramebufferB = gl.createFramebuffer()
         this.blurTextureB = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, this.blurTextureB)
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        // Use RGBA16F for HDR blur when HDR is supported, otherwise RGBA8
+        if (this.hdrEnabled) {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
+        } else {
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+        }
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -659,7 +677,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         direction: [number, number],
         width: number,
         height: number,
-        intensity: number,
         sigma: number
     ): void {
         if(!this.blurShader || !this.quadVao || !this.quadIndexBuffer) {
@@ -676,7 +693,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         gl.useProgram(this.blurShader.program)
         gl.uniform2f(this.blurShader.uniforms.direction, direction[0], direction[1])
         gl.uniform1f(this.blurShader.uniforms.sigma, sigma)
-        gl.uniform1f(this.blurShader.uniforms.intensity, intensity)
 
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, sourceTexture)

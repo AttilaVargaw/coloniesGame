@@ -226,10 +226,21 @@ export class WebglRenderManager {
             return
         }
 
+        // Save GL state
+        const depthTestEnabled = gl.isEnabled(gl.DEPTH_TEST);
+        const blendEnabled = gl.isEnabled(gl.BLEND);
+        const depthMaskEnabled = gl.getParameter(gl.DEPTH_WRITEMASK);
+        const currentProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+        const currentFBO = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const currentViewport = gl.getParameter(gl.VIEWPORT);
+        const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+        const texture0Binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
         gl.disable(gl.DEPTH_TEST)
         gl.disable(gl.BLEND)
+        gl.depthMask(false)
 
         gl.useProgram(this.toneMapBloomShader.program)
         gl.uniform1i(this.toneMapBloomShader.uniforms.hdrTexture, 0)
@@ -242,10 +253,7 @@ export class WebglRenderManager {
         gl.activeTexture(gl.TEXTURE1)
         gl.bindTexture(gl.TEXTURE_2D, bloomTexture ?? this.hdrTexture)
 
-        // Tone-mapped quad must not write depth, else it clobbers the blitted
-        // sphere depth that rects/orbits depth-test against.
-        gl.depthMask(false)
-
+        // Tone-mapped quad must not write depth
         gl.bindBuffer(gl.ARRAY_BUFFER, this.toneMapQuadBuffer)
         gl.enableVertexAttribArray(this.toneMapBloomShader.attribs.position)
         gl.vertexAttribPointer(this.toneMapBloomShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
@@ -256,7 +264,15 @@ export class WebglRenderManager {
         gl.disableVertexAttribArray(this.toneMapBloomShader.attribs.position)
         gl.disableVertexAttribArray(this.toneMapBloomShader.attribs.texCoord)
 
-        gl.depthMask(true)
+        // Restore GL state
+        gl.depthMask(depthMaskEnabled);
+        if (depthTestEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+        if (blendEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+        gl.useProgram(currentProgram);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, currentFBO);
+        gl.viewport(currentViewport[0], currentViewport[1], currentViewport[2], currentViewport[3]);
+        gl.activeTexture(activeTexture);
+        gl.bindTexture(gl.TEXTURE_2D, texture0Binding);
     }
 
     projectNodes() {

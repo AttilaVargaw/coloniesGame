@@ -7,6 +7,7 @@ export interface BloomSettings {
     thresholdStars: number
     knee: number
     sigma: number
+    clamp: number
 }
 
 export type DebugFlag = keyof typeof DEBUG_FLAGS
@@ -20,6 +21,7 @@ export const DEFAULT_BLOOM_SETTINGS: Readonly<BloomSettings> = {
     thresholdStars: 0.06,
     knee: 0.1,
     sigma: 2.0,
+    clamp: 10.0,
 } as const
 
 export const DEBUG_FLAGS = {

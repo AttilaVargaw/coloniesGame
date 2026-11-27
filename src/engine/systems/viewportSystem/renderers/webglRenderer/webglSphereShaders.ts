@@ -81,7 +81,6 @@ in vec2 vTexCoord;
 uniform sampler2D uTexture;
 uniform vec2 uDirection;
 uniform float uSigma;
-uniform float uIntensity;
 out vec4 fragColor;
 
 // Compute Gaussian weight for a given offset
@@ -113,7 +112,7 @@ void main() {
         sum += weights[i];
     }
     
-    // Normalize weights
+    // Normalize weights to preserve energy (sum = 1)
     for(int i = 0; i < 9; i++) {
         weights[i] /= sum;
     }
@@ -123,7 +122,8 @@ void main() {
         color += texture(uTexture, vTexCoord + texelSize * offsets[i]) * weights[i];
     }
     
-    fragColor = color * uIntensity;
+    // Blur is energy-preserving; intensity applied at bloom composition
+    fragColor = color;
 }
 `;
 
@@ -133,17 +133,42 @@ in vec2 vTexCoord;
 uniform sampler2D uHdrTexture;
 uniform float uBloomThreshold;
 uniform float uBloomKnee;
+uniform float uBloomClamp;
 out vec4 fragColor;
 
 void main() {
     vec4 hdr = texture(uHdrTexture, vTexCoord);
-    float brightness = dot(hdr.rgb, vec3(0.299, 0.587, 0.114));
+    
+    // Clamp extremely bright pixels to prevent fireflies
+    vec3 clampedHdr = min(hdr.rgb, vec3(uBloomClamp));
+    
+    // Luminance using BT.709 coefficients
+    float brightness = dot(clampedHdr, vec3(0.2126, 0.7152, 0.0722));
+    
     // Soft threshold with knee for smoother transitions
-    float contrib = max(brightness - uBloomThreshold, 0.0);
-    float knee = uBloomKnee * uBloomThreshold;
-    contrib = contrib * contrib / (contrib + knee + 1e-5);
+    // Below threshold - threshold + knee: smooth transition from 0 to 1
+    // Above threshold + knee: linear contribution
+    float knee = max(uBloomKnee * uBloomThreshold, 0.0001);
+    
+    // Soft transition region: [threshold - knee, threshold + knee]
+    float soft = clamp(
+        brightness - uBloomThreshold + knee,
+        0.0,
+        2.0 * knee
+    );
+    soft = soft * soft / (4.0 * knee);
+    
+    // Linear contribution above threshold
+    float linear = max(brightness - uBloomThreshold, 0.0);
+    
+    // Combined contribution: smooth below threshold, linear above
+    float contribution = max(linear, soft);
+    
+    // Normalize by brightness to preserve color ratios (avoid desaturation)
+    contribution /= max(brightness, 0.0001);
+    
     // Preserve color information, scale by contribution
-    fragColor = vec4(hdr.rgb * contrib, hdr.a);
+    fragColor = vec4(clampedHdr * contribution, hdr.a);
 }
 `;
 
@@ -157,7 +182,6 @@ export interface BlurUniforms {
     texture: WebGLUniformLocation | null;
     direction: WebGLUniformLocation | null;
     sigma: WebGLUniformLocation | null;
-    intensity: WebGLUniformLocation | null;
     [key: string]: WebGLUniformLocation | null;
 }
 
@@ -226,7 +250,6 @@ export function createBlurShaderProgram(gl: WebGL2RenderingContext): ShaderProgr
         ["texture", "uTexture"],
         ["direction", "uDirection"],
         ["sigma", "uSigma"],
-        ["intensity", "uIntensity"],
     ])
 }
 
@@ -235,6 +258,7 @@ export function createExtractBloomShaderProgram(gl: WebGL2RenderingContext): Sha
         ["texture", "uHdrTexture"],
         ["bloomThreshold", "uBloomThreshold"],
         ["bloomKnee", "uBloomKnee"],
+        ["bloomClamp", "uBloomClamp"],
     ])
 }
 
@@ -310,30 +334,106 @@ layout(location = 0) out vec4 fragColor;
 ${ACES_FILM_FUNCTION}
 
 vec3 rotateAboutAxis(vec3 v, float angle, vec3 axis) {
-    axis = normalize(axis);
+    float axisLen = length(axis);
+    if (axisLen < 1e-6) {
+        return v; // No rotation if axis is zero
+    }
+    axis = axis / axisLen;
     float cosA = cos(angle);
     float sinA = sin(angle);
     return v * cosA + cross(axis, v) * sinA + axis * dot(axis, v) * (1.0 - cosA);
 }
 
 // Cotangent frame for consistent tangent-space normal mapping
+// Uses world position for derivatives to avoid view-dependent tangent frames
 mat3 cotangentFrame(vec3 N, vec3 p, vec2 uv) {
     vec3 dp1 = dFdx(p);
     vec3 dp2 = dFdy(p);
     vec2 duv1 = dFdx(uv);
     vec2 duv2 = dFdy(uv);
+    
+    // Handle degenerate UV derivatives (e.g., at poles, texture seams, or atan branch cut)
+    float det = duv1.x * duv2.y - duv1.y * duv2.x;
+    float duv1LenSq = dot(duv1, duv1);
+    float duv2LenSq = dot(duv2, duv2);
+    
+    // Treat as degenerate if:
+    // 1. Determinant near zero (poles, flat UV)
+    // 2. UV derivatives abnormally large (longitude seam from atan branch cut)
+    if (abs(det) < 1e-6 || duv1LenSq > 100.0 || duv2LenSq > 100.0) {
+        // Fallback: construct frame from normal only
+        vec3 T = cross(N, vec3(0.0, 1.0, 0.0));
+        float tLenSq = dot(T, T);
+        if (tLenSq < 1e-6) {
+            T = cross(N, vec3(1.0, 0.0, 0.0));
+            tLenSq = dot(T, T);
+        }
+        if (tLenSq < 1e-6) {
+            // N is parallel to both fallbacks - construct arbitrary orthonormal frame
+            T = vec3(1.0, 0.0, 0.0);
+        } else {
+            T = T * inversesqrt(tLenSq);
+        }
+        vec3 B = cross(N, T);
+        float bLenSq = dot(B, B);
+        if (bLenSq < 1e-6) {
+            // Degenerate - should not happen with proper T, but safety check
+            B = vec3(0.0, 0.0, 1.0);
+        } else {
+            B = B * inversesqrt(bLenSq);
+        }
+        return mat3(T, B, N);
+    }
+    
     vec3 dp2perp = cross(dp2, N);
     vec3 dp1perp = cross(N, dp1);
     vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
     vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-    float invmax = inversesqrt(max(dot(T, T), dot(B, B)));
-    return mat3(T * invmax, B * invmax, N);
+    
+    // Normalize with protection against near-zero vectors
+    float tLenSq = dot(T, T);
+    float bLenSq = dot(B, B);
+    float maxLenSq = max(tLenSq, bLenSq);
+    
+    if (maxLenSq < 1e-6) {
+        // Both vectors degenerate - use fallback
+        vec3 T_fb = cross(N, vec3(0.0, 1.0, 0.0));
+        float tLenSq_fb = dot(T_fb, T_fb);
+        if (tLenSq_fb < 1e-6) {
+            T_fb = cross(N, vec3(1.0, 0.0, 0.0));
+            tLenSq_fb = dot(T_fb, T_fb);
+        }
+        if (tLenSq_fb < 1e-6) {
+            T_fb = vec3(1.0, 0.0, 0.0);
+        } else {
+            T_fb = T_fb * inversesqrt(tLenSq_fb);
+        }
+        vec3 B_fb = cross(N, T_fb);
+        float bLenSq_fb = dot(B_fb, B_fb);
+        if (bLenSq_fb < 1e-6) {
+            B_fb = vec3(0.0, 0.0, 1.0);
+        } else {
+            B_fb = B_fb * inversesqrt(bLenSq_fb);
+        }
+        return mat3(T_fb, B_fb, N);
+    }
+    
+    float invmax = inversesqrt(maxLenSq);
+    T *= invmax;
+    B *= invmax;
+    
+    // Ensure correct handedness (T x B should align with N)
+    if (dot(cross(T, B), N) < 0.0) {
+        T = -T;
+    }
+    
+    return mat3(T, B, N);
 }
 
-vec3 perturbNormal(vec3 N, vec3 V, vec2 uv, vec3 map, float strength) {
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 map, float strength) {
     vec3 NfromMap = map * 2.0 - 1.0;
     NfromMap.xy *= strength;
-    mat3 TBN = cotangentFrame(N, -V, uv);
+    mat3 TBN = cotangentFrame(N, p, uv);
     return normalize(TBN * NfromMap);
 }
 
@@ -355,11 +455,6 @@ float specularBlinnPhong(float NdotH, float roughness) {
     return pow(max(NdotH, 0.0), specPower) * (specPower + 2.0) * 0.15915494309; // (specPower+2)/(2*PI)
 }
 
-// Smoothstep with clamped edges to prevent artifacts at texture seams
-float smoothstepClamped(float edge0, float edge1, float x) {
-    return smoothstep(edge0, edge1, clamp(x, edge0, edge1));
-}
-
 void main() {
     vec3 geometricNormal = normalize(vNormal);
     if(vTilt.w != 0.0) {
@@ -368,6 +463,12 @@ void main() {
     float u = 0.5 + atan(geometricNormal.z, geometricNormal.x) * 0.15915494309; // 1/(2*PI)
     float v = 0.5 + asin(geometricNormal.y) * 0.31830988618; // 1/PI
     float spunU = fract(u - vRotationAngle * 0.15915494309); // 1/(2*PI)
+    
+    // Unwrapped UV for derivative calculations (no fract, no texture scale/offset)
+    // This prevents discontinuities at texture seams from corrupting tangent derivatives
+    vec2 unwrappedUV = vec2(u - vRotationAngle * 0.15915494309, v);
+    
+    // Wrapped UV for texture sampling
     vec2 texCoord = vec2(spunU, v) * vTexScale + vTexOffset;
 
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
@@ -380,9 +481,10 @@ void main() {
     vec3 normalMapSample = texture(uNormalMap, texCoord).rgb;
 
     // Perturb normal using cotangent frame (consistent tangent space)
+    // Use world position and unwrapped UV for stable derivatives across seams
     // Normal map strength of 1.0 for full effect, 0.0 for flat
     float normalStrength = 1.0;
-    vec3 mappedNormal = perturbNormal(geometricNormal, viewDir, texCoord, normalMapSample, normalStrength);
+    vec3 mappedNormal = perturbNormal(geometricNormal, vWorldPos, unwrappedUV, normalMapSample, normalStrength);
 
     // Blend between geometric and mapped normal near terminator
     // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
@@ -395,16 +497,20 @@ void main() {
         // Soft limb glow for stars (atmosphere/prominence extending beyond the disk)
         vec2 localUV = (texCoord - vTexOffset) * (2.0 / vTexScale) - 1.0; // [-1,1] range
         float dist = length(localUV);
-        // smoothstep(edge0, edge1, x): glow from 0.85 to 1.0
+        
+        // Limb glow: atmospheric glow at the EDGE of the stellar disk (dist -> 1)
+        // smoothstep(0.85, 1.0, dist): 0 at dist<=0.85, 1 at dist>=1.0
         float limbGlow = smoothstep(0.85, 1.0, dist);
         
-        // Chromatic limb glow - slightly different intensity per channel
+        // Chromatic limb glow - slightly different intensity per channel (warm tint)
         vec3 limbColor = vec3(1.0, 0.9, 0.7) * limbGlow * 0.6;
         color *= 1.0 + limbColor;
         
-        // Core brightening for stars
-        float coreGlow = smoothstep(0.95, 1.0, dist);
-        color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.4;
+        // Core brightening for stars: bright center (dist -> 0)
+        // smoothstep(0.0, 0.15, dist): 0 at dist<=0.0, 1 at dist>=0.15
+        // So 1.0 - that = 1 at dist=0, 0 at dist>=0.15
+        float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
+        color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
         
         if(uHdrMode > 0.5) {
             // Stars are brighter than planets: scale into HDR range so the
@@ -424,38 +530,45 @@ void main() {
         float VdotN = max(dot(viewDir, geometricNormal), 0.0);
 
         // Blinn-Phong specular with energy conservation
+        // Use geometric normal for specular to avoid normal map noise on large-scale highlights
         vec3 halfVec = normalize(vLightDir + viewDir);
-        // Use geometric normal for specular to avoid normal map noise on highlights
-        vec3 specNormal = mix(geometricNormal, normal, roughness);
+        vec3 specNormal = geometricNormal;
         float NdotH = max(dot(specNormal, halfVec), 0.0);
         float VdotH = max(dot(viewDir, halfVec), 0.0);
 
-        // Specular with Fresnel
-        float F0 = mix(0.03, 1.0, roughness); // Dielectric to metallic
+        // Specular with Fresnel - F0 is constant for dielectric (0.03), not roughness-dependent
+        // For metallic surfaces, a separate metallic map would be needed
+        float F0 = 0.03;
         float fresnel = fresnelSchlick(VdotH, F0);
         float spec = specularBlinnPhong(NdotH, roughness) * fresnel;
 
         // Specular color (tinted by light color for colored stars)
-        vec3 specular = vLightColor * spec * (1.0 - roughness);
+        // Only apply specular on lit hemisphere (mask with diff)
+        vec3 specular = vLightColor * spec * (1.0 - roughness) * diff;
 
-        // Stronger specular glint on smooth surfaces (ocean/water)
-        // smoothstep(edge0, edge1, x): glint for roughness < 0.1
-        float glint = smoothstep(0.0, 0.1, roughness);
-        specular *= (1.0 + glint * 2.0);
+        // Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
+        // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
+        // For water (roughness ~ 0), we want STRONG glint -> 1.0 - smoothstep(0.0, 0.1, roughness)
+        float waterGlint = 1.0 - smoothstep(0.0, 0.1, roughness); // 1.0 at roughness=0, 0.0 at roughness>=0.1
+        specular *= (1.0 + waterGlint * 3.0); // Up to 4x boost for perfectly smooth water
 
-        // Fresnel-based water specular enhancement at grazing angles
+        // Additional Fresnel-based water specular at grazing angles
+        // Water mask: strong for smooth surfaces (water), weak for rough (land)
+        float waterMask = 1.0 - smoothstep(0.0, 0.15, roughness); // 1.0 at roughness=0, 0.0 at roughness>=0.15
         float waterFresnel = pow(1.0 - VdotN, 5.0);
-        float waterMask = smoothstep(0.0, 0.15, roughness); // Strong for very smooth (water)
-        specular += vLightColor * waterFresnel * waterMask * 0.5 * diff;
+        specular += vLightColor * waterFresnel * waterMask * 0.8 * diff;
 
-        // Energy-conserving diffuse
-        float diffuse = diffuseLambert(NdotL);
-        vec3 lit = dayColor * vLightColor * diffuse + specular;
+        // Energy-conserving diffuse using MAPPED normal for surface detail
+        // This allows normal maps to affect diffuse shading (bumpy surface catches light differently)
+        float diffuse = diffuseLambert(max(dot(normal, vLightDir), 0.0));
+        vec3 directDiffuse = dayColor * vLightColor * diffuse;
         vec3 ambient = dayColor * uAmbientColor * 0.15;
 
-        // Mix ambient and lit based on diffuse - THIS IS THE ONLY PLACE diff IS APPLIED
-        vec3 color = mix(ambient, lit, diff);
-        color = color + nightColor * (1.0 - diff);
+        // Combine: ambient + direct diffuse + direct specular (no double diffuse!)
+        vec3 color = ambient + directDiffuse + specular;
+
+        // Night side: blend to night texture on unlit hemisphere
+        color = mix(color, nightColor, 1.0 - diff);
 
         // Subsurface scattering approximation for thin atmosphere at terminator
         if(NdotL < 0.0 && NdotL > -0.2) {
@@ -475,7 +588,7 @@ void main() {
             
             // Cloud lighting - clouds receive light independently
             float cloudLight = smoothstep(-0.1, 0.2, NdotL);
-            vec3 cloudColor = mix(ambient, lit, cloudLight);
+            vec3 cloudColor = mix(ambient, directDiffuse + specular, cloudLight);
             // Clouds are brighter than the surface: blend toward white based on illumination
             cloudColor = mix(cloudColor, vec3(1.0), cloudLight * 0.6);
             
