@@ -366,6 +366,7 @@ uniform float uTintAlpha;
 uniform float uHdrMode;
 uniform float uAtmosphereTransmittance; // Atmospheric transmission (T_view) from atmosphere renderer
 uniform float uTerrainShadowsEnabled; // 0 = disabled, 1 = enabled (debug flag)
+uniform float uTerminatorDiagnostic; // 0 = disabled, 1 = show NdotL grayscale diagnostic
 
 layout(location = 0) out vec4 fragColor;
 
@@ -676,16 +677,27 @@ void main() {
     float v = 0.5 + asin(geometricNormal.y) * 0.31830988618; // 1/PI
     float spunU = fract(u - vRotationAngle * 0.15915494309); // 1/(2*PI)
     
-    // Unwrapped UV for derivative calculations (no fract, no texture offset)
-    // Include vTexScale so derivatives correctly account for texture scaling
-    // This prevents discontinuities at texture seams from corrupting tangent derivatives
-    vec2 unwrappedUV = vec2(u - vRotationAngle * 0.15915494309, v) * vTexScale;
+    // Local UV (longitude/latitude) for derivatives and texture coordinates
+    // spunU is fract(u - rotation), avoiding the atan branch cut at the longitude seam
+    vec2 localUV = vec2(spunU, v) * vTexScale;
     
     // Wrapped UV for texture sampling
-    vec2 texCoord = vec2(spunU, v) * vTexScale + vTexOffset;
+    vec2 texCoord = localUV + vTexOffset;
 
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
     float NdotL = dot(geometricNormal, vLightDir);
+
+    // Shared terminator constants
+    const float TERMINATOR_WIDTH = 0.10;
+    const float TERMINATOR_LIGHT_WIDTH = 0.12;
+    float daylightFade = smoothstep(-TERMINATOR_LIGHT_WIDTH, TERMINATOR_LIGHT_WIDTH, NdotL);
+
+    // Terminator diagnostic: output NdotL as grayscale to verify geometric lighting
+    if(uTerminatorDiagnostic > 0.5) {
+        float diagnostic = clamp(NdotL * 0.5 + 0.5, 0.0, 1.0);
+        fragColor = vec4(vec3(diagnostic), 1.0);
+        return;
+    }
 
     // Sample textures (batch sampling to help GPU texture cache)
     vec3 dayColor = texture(uTexture, texCoord).rgb;
@@ -694,15 +706,15 @@ void main() {
     vec3 normalMapSample = texture(uNormalMap, texCoord).rgb;
 
     // Perturb normal using cotangent frame (consistent tangent space)
-    // Use world position and unwrapped UV for stable derivatives across seams
+    // Use local UV (spunU, v) for stable derivatives across seams
     // Normal map strength of 1.0 for full effect, 0.0 for flat
     float normalStrength = 1.0;
-    vec3 mappedNormal = perturbNormal(geometricNormal, vWorldPos, unwrappedUV, normalMapSample, normalStrength);
+    vec3 mappedNormal = perturbNormal(geometricNormal, vWorldPos, localUV, normalMapSample, normalStrength);
 
     // Blend between geometric and mapped normal
     // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
     // We want mapped normal on lit hemisphere (NdotL > 0), geometric on night side
-    float normalBlend = smoothstep(-0.1, 0.1, NdotL);
+    float normalBlend = smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL);
     vec3 normal = normalize(mix(geometricNormal, mappedNormal, normalBlend));
 
     if(vEmissive > 0.5) {
@@ -738,13 +750,13 @@ void main() {
             color = srgbEncode(color);
         }
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);
-    } else {
+} else {
         // Sample height map for terrain shadowing (only needed for planets, not stars)
         vec4 heightMapSample = texture(uHeightMap, texCoord);
         
         float diff = max(0.0, NdotL);
         float VdotN = max(dot(viewDir, geometricNormal), 0.0);
-
+        
         // Blinn-Phong specular with energy conservation
         // Use geometric normal for specular to avoid normal map noise on large-scale highlights
         vec3 halfVec = normalize(vLightDir + viewDir);
@@ -759,7 +771,7 @@ void main() {
         float spec = specularBlinnPhong(NdotH, roughness) * fresnel;
 
         // Specular color (tinted by light color for colored stars)
-        // Only apply specular on lit hemisphere (mask with diff)
+        // Only apply specular on lit hemisphere (mask with diff for geometric terminator)
         vec3 specular = vLightColor * spec * (1.0 - roughness) * diff;
 
         // Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
@@ -812,76 +824,115 @@ void main() {
         
         // Direct lighting (diffuse + specular) - will have atmospheric transmittance applied
         vec3 directLighting = directDiffuse + specular;
+        
+        // Apply soft terminator to direct lighting (diffuse + specular)
+        // daylightFade and TERMINATOR_LIGHT_WIDTH defined at top of main()
+        directLighting *= daylightFade;
+        
         // Apply atmospheric transmittance to direct sunlight only (not ambient, night, clouds)
         // Clamp for safety: planets without atmospheres should get full transmission
         float atmosphereT = clamp(uAtmosphereTransmittance, 0.0, 1.0);
         directLighting *= atmosphereT;
         
         // Base color: ambient + direct lighting
+        // Direct lighting now has soft terminator; ambient remains constant
         vec3 color = ambient + directLighting;
         
-        // Night side: blend to night texture on unlit hemisphere
-        // Use smoothstep for smoother terminator transition
-        float nightBlend = 1.0 - smoothstep(-0.08, 0.08, NdotL);
-        color = mix(color, nightColor, nightBlend);
+// TERMINATOR_WIDTH controls the transition width in NdotL space
+        // Used for night texture, normal mapping, clouds, and SSS
         
-        // Subsurface scattering approximation for thin atmosphere at terminator
-        if(NdotL < 0.0 && NdotL > -0.2) {
-            float sss = smoothstep(-0.2, 0.0, NdotL);
-            color += vLightColor * (1.0 + NdotL) * 0.15 * sss;
+        // Night side: emissive city-light overlay on unlit hemisphere
+        // City lights appear progressively as terrain enters darkness
+        const float CITY_LIGHT_START = 0.05;    // Begin fading in city lights
+        const float CITY_LIGHT_END = -0.15;     // Full city lights
+        const float CITY_LIGHT_INTENSITY = 0.4; // Emissive intensity (configurable per planet)
+        const float CITY_BRIGHTNESS_THRESHOLD = 0.08; // Brightness threshold for city lights
+        const float CITY_BRIGHTNESS_SOFTNESS = 0.35;  // Softness of brightness transition
+        
+        // Night mask: 0 on day side, 1 on night side
+        float nightMask = 1.0 - smoothstep(CITY_LIGHT_END, CITY_LIGHT_START, NdotL);
+        
+        // City emission: separate bright city lights from dark terrain
+        // Compute brightness of night texture
+        float cityBrightness = dot(nightColor, vec3(0.2126, 0.7152, 0.0722)); // Luminance
+        // Brightness mask: 1 for bright city lights, 0 for dark terrain
+        float brightnessMask = smoothstep(CITY_BRIGHTNESS_THRESHOLD, 
+                                          CITY_BRIGHTNESS_THRESHOLD + CITY_BRIGHTNESS_SOFTNESS, 
+                                          cityBrightness);
+        
+        // City emission: only bright city lights emit, dark terrain contributes nothing
+        vec3 cityEmission = nightColor * nightMask * brightnessMask * CITY_LIGHT_INTENSITY;
+        
+        // Add emissive city lights (before tone mapping for HDR/bloom)
+        color += cityEmission;
+        
+        // Subsurface scattering / atmospheric twilight approximation
+        // Real twilight extends smoothly into night side, peaking slightly on day side
+        // Not a bright ring at the exact terminator
+        if(NdotL > -TERMINATOR_WIDTH * 2.0) {
+            // Smooth transition from day to night, centered slightly on day side
+            // Peak at NdotL ≈ 0.02 (slightly lit), falloff into night
+            float twilightCenter = 0.02;
+            float twilightWidth = TERMINATOR_WIDTH * 1.5;
+            float twilight = smoothstep(twilightCenter - twilightWidth, twilightCenter + twilightWidth, NdotL);
+            // Invert for twilight contribution (max on night side near terminator)
+            float twilightFactor = 1.0 - twilight;
+            // Much more subtle - atmospheric scattering, not direct light
+            color += vLightColor * twilightFactor * 0.03 * (1.0 + NdotL) * 0.5;
         }
-
-if(vCloudPage > -0.5) {
+        
+        if(vCloudPage > -0.5) {
             float cloudAlpha = texture(uCloudTexture, texCoord).a;
-
+            
             // Soft cloud edges - use smoothstep for feathering
             float cloudEdge = smoothstep(0.05, 0.3, cloudAlpha);
-
+            
             // Surface shadow from clouds
             float cloudShadow = clamp(cloudAlpha * 0.5 * diff, 0.0, 0.5);
             color *= (1.0 - cloudShadow);
-
+            
             // Cloud lighting
-            float cloudLight = smoothstep(-0.1, 0.2, NdotL);
-
+            // Use TERMINATOR_WIDTH for consistent transitions
+            float cloudLight = smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL);
+            
             vec3 cloudAmbient = vec3(0.12, 0.13, 0.16);
-
+            
             const float CLOUD_LIGHT_SCALE = 0.65;
-
+            
             vec3 cloudSunlight =
                 vLightColor *
                 atmosphereT *
                 max(NdotL, 0.0) *
                 CLOUD_LIGHT_SCALE;
-
+            
             vec3 cloudColor = mix(
                 cloudAmbient,
                 cloudSunlight + vec3(0.12),
                 cloudLight
             );
-
+            
             // Subtle sunlit cloud highlights
             cloudColor = mix(
                 cloudColor,
                 vec3(1.0),
                 cloudLight * 0.12
             );
-
+            
             // Darker cloud undersides and night-side clouds
-            float cloudSelfShadow =
-                1.0 - smoothstep(-0.2, 0.0, NdotL);
-
+            // Use TERMINATOR_WIDTH for consistent transition
+            float cloudSelfShadow = 1.0 - smoothstep(-TERMINATOR_WIDTH, 0.0, NdotL);
+            
             cloudColor *= (1.0 - cloudSelfShadow * 0.3);
-
+            
             // Preserve some cloud visibility on the night side
             float cloudVisibility = mix(0.25, 1.0, diff);
-
+            
             float cloudBlend = clamp(
                 cloudAlpha * 1.2 * cloudVisibility * cloudEdge,
                 0.0,
-                0.85
+                0.45
             );
-
+            
             color = mix(color, cloudColor, cloudBlend);
         }
         

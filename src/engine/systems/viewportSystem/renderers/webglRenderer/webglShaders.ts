@@ -41,5 +41,6 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["hdrMode", "uHdrMode"],
         ["atmosphereTransmittance", "uAtmosphereTransmittance"],
         ["terrainShadowsEnabled", "uTerrainShadowsEnabled"],
+        ["terminatorDiagnostic", "uTerminatorDiagnostic"],
     ])
 }

@@ -33,6 +33,7 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showClickBoxes", label: "Show Click Boxes" },
     { flag: "showAtmosphere", label: "Show Atmosphere" },
     { flag: "showTerrainShadows", label: "Show Terran Shadows" },
+    { flag: "showTerminatorDiagnostic", label: "Show Terminator" },
 ] as const
 
 export function DebugModal() {

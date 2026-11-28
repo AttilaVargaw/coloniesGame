@@ -41,6 +41,7 @@ export const DEBUG_FLAGS = {
     showHDR: true,
     showAtmosphere: true,
     showTerrainShadows: false,
+    showTerminatorDiagnostic: false,
 }
 
 export class DebugManager {

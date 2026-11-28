@@ -43,6 +43,14 @@ const PALETTES = {
 
 const textureSize = 512
 
+// City light generation constants
+const CITY_NOISE_FREQUENCY = 3
+const CITY_NOISE_OCTAVES = 3
+const CITY_NOISE_LACUNARITY = 0.35
+const CITY_THRESHOLD = 0.85
+const CITY_INTENSITY_SCALE = 0.7
+const CITY_WARMTH_THRESHOLD = 0.5
+
 function uvToSpherePoint(u: number, v: number): [number, number, number] {
     const phi = (u - 0.5) * 2 * Math.PI
     const theta = (v - 0.5) * Math.PI
@@ -258,7 +266,7 @@ export function createNormalTexture(baseColor: string, archetype: string = "eart
 export function createHeightTexture(baseColor: string, archetype: string = "earth", seedKey?: string): HTMLCanvasElement | OffscreenCanvas {
     const isEarthLike = archetype === "earth" || archetype === "kobol"
 
-    const { canvas, ctx, data, imageData } = generateTexture(baseColor, archetype, seedKey, (x, y, sx, sy, sz, _data, perm) => {
+    const { canvas, ctx, imageData } = generateTexture(baseColor, archetype, seedKey, (x, y, sx, sy, sz, data2, perm) => {
         let elevation: number
         if(isEarthLike) {
             elevation = computeEarthLikeElevation(sx, sy, sz, perm)
@@ -275,10 +283,10 @@ export function createHeightTexture(baseColor: string, archetype: string = "eart
         const b = 0
 
         const idx = (y * textureSize + x) * 4
-        _data[idx] = r
-        _data[idx + 1] = g
-        _data[idx + 2] = b
-        _data[idx + 3] = 255
+        data2[idx] = r
+        data2[idx + 1] = g
+        data2[idx + 2] = b
+        data2[idx + 3] = 255
     })
 
     ctx.putImageData(imageData, 0, 0)
@@ -872,20 +880,20 @@ export function createNightTexture(baseColor: string, archetype: PlanetArchetype
         }
 
         if(normalizedLand > 0.48) {
-            const cityNoise = sampleFbm3d(sx * noiseScale * 3 + 50, sy * noiseScale * 3 + 50, sz * noiseScale * 3 + 50, perm, 0.35, 3)
+            const cityNoise = sampleFbm3d(sx * noiseScale * CITY_NOISE_FREQUENCY + 50, sy * noiseScale * CITY_NOISE_FREQUENCY + 50, sz * noiseScale * CITY_NOISE_FREQUENCY + 50, perm, CITY_NOISE_LACUNARITY, CITY_NOISE_OCTAVES)
             const normalizedCity = (cityNoise + 1) / 2
-            if(normalizedCity > 0.65) {
+            if(normalizedCity > CITY_THRESHOLD) {
                 const intensity = (normalizedCity - 0.55) / 0.45
                 const warmthNoise = sampleFbm3d(sx * noiseScale * 5 + 100, sy * noiseScale * 5 + 100, sz * noiseScale * 5 + 100, perm, 0.35, 2)
                 const warmth = (warmthNoise + 1) / 2
-                if(warmth > 0.5) {
-                    r = lerp(r, 255, intensity * 0.7)
-                    g = lerp(g, 200, intensity * 0.7)
-                    b = lerp(b, 100, intensity * 0.7)
+                if(warmth > CITY_WARMTH_THRESHOLD) {
+                    r = lerp(r, 255, intensity * CITY_INTENSITY_SCALE)
+                    g = lerp(g, 200, intensity * CITY_INTENSITY_SCALE)
+                    b = lerp(b, 100, intensity * CITY_INTENSITY_SCALE)
                 } else {
-                    r = lerp(r, 255, intensity * 0.7)
-                    g = lerp(g, 240, intensity * 0.7)
-                    b = lerp(b, 220, intensity * 0.7)
+                    r = lerp(r, 255, intensity * CITY_INTENSITY_SCALE)
+                    g = lerp(g, 240, intensity * CITY_INTENSITY_SCALE)
+                    b = lerp(b, 220, intensity * CITY_INTENSITY_SCALE)
                 }
             }
         }

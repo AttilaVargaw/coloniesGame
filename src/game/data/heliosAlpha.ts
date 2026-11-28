@@ -53,7 +53,7 @@ export const solarisAlpha = {
     }, {
         orbit: { radius: 1.1 * SOLAR_UNIT, angle: 0, eccentricity: 0 },
         bodies: [{
-            marker: { color: "#879cb8", radius: 8, label: "Caprica" },
+            marker: { color: "#879cb8", radius: 20, label: "Caprica" },
             archetype: "kobol",
             orbit: { radius: 3, angle: 0, eccentricity: 0.0, inclination: 0 },
             name: "Caprica",

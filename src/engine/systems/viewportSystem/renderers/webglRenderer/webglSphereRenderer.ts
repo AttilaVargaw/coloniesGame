@@ -604,6 +604,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 // Terrain shadows debug flag
                 const terrainShadowsEnabled = this.engine?.getDebugManager().debugflags.showTerrainShadows ?? false
                 gl.uniform1f(shader.uniforms.terrainShadowsEnabled, terrainShadowsEnabled ? 1.0 : 0.0)
+                
+                // Terminator diagnostic debug flag
+                const terminatorDiagnostic = this.engine?.getDebugManager().debugflags.showTerminatorDiagnostic ?? false
+                gl.uniform1f(shader.uniforms.terminatorDiagnostic, terminatorDiagnostic ? 1.0 : 0.0)
             }
 
             lastDayPage = bindPageTexture(gl, this.atlas.getTextures(gl), dayPage, 0, shader.uniforms.texture, lastDayPage)
