@@ -16,6 +16,8 @@ import { PointerInteractionSystem } from "../pointerInteractionSystem";
 import { WebGLSphereRenderer } from "./renderers/webglRenderer/webglSphereRenderer";
 
 export type RendererConstructor<T extends BaseRenderer<any>> = new (...args: any[]) => T
+
+const startTime = performance.now();
 export class ViewportSystem extends System {
     private inputHandler!: ViewportInputHandler
     private webglRenderManager: WebglRenderManager
@@ -173,8 +175,8 @@ export class ViewportSystem extends System {
 
         ViewportSystem.clear(context)
 
-        drawStarfield(context, this.camera)
         drawNebulas(context, this.camera)
+        drawStarfield(context, this.camera, performance.now() - startTime / 1000)
 
         this.labelRenderer.projectNodes()
         this.labelRenderer.drawNodes(context)

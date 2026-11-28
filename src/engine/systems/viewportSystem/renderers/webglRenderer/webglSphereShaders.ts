@@ -458,7 +458,19 @@ vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 map, float strength) {
 // Returns visibility in [0, 1] where 1 = fully lit, 0 = fully shadowed
 // Samples height map along the light direction to detect occlusion
 // Uses full 16-bit height precision (R=high byte, G=low byte)
-float calculateTerrainShadow(vec3 geometricNormal, vec3 lightDir, vec4 heightMapSample, vec2 uv, vec3 worldPos, vec2 unwrappedUV) {
+// Marches in local UV space (longitude/latitude), transforms to atlas coordinates
+float calculateTerrainShadow(
+    vec3 geometricNormal,
+    vec3 lightDir,
+    vec4 heightMapSample,
+    vec2 atlasUV,
+    vec2 localUV,
+    vec2 texScale,
+    vec2 texOffset,
+    float planetRadius,
+    vec3 worldPos,
+    vec2 unwrappedUV
+) {
     // Skip shadow calculation on night side (no direct light)
     float NdotL = dot(geometricNormal, lightDir);
     if(NdotL <= 0.0) {
@@ -474,20 +486,19 @@ float calculateTerrainShadow(vec3 geometricNormal, vec3 lightDir, vec4 heightMap
     const float SHADOW_BIAS = 0.005;
     const int SHADOW_SAMPLES = 6;
 
-    // Build tangent frame for UV-space light direction
-    // Use the same cotangent frame as normal mapping
+    // Build orthonormal TBN frame (columns are T, B, N in world space)
     mat3 TBN = cotangentFrame(geometricNormal, worldPos, unwrappedUV);
     
-    // Transform light direction into tangent space
-    vec3 lightTangentSpace = normalize(TBN * lightDir);
+    // Transform light direction into tangent space using transpose (inverse)
+    vec3 lightTangentSpace = normalize(transpose(TBN) * lightDir);
     
     // Project onto tangent plane (remove normal component)
-    vec2 lightUV = lightTangentSpace.xy;
-    float lightTangentLen = length(lightUV);
+    vec2 lightTangentXY = lightTangentSpace.xy;
+    float lightTangentLen = length(lightTangentXY);
     if(lightTangentLen < 1e-4) {
         return 1.0; // Light is straight up, no terrain shadow
     }
-    lightUV /= lightTangentLen;
+    lightTangentXY /= lightTangentLen;
 
     // Current surface height (world-space)
     float currentHeight = height * HEIGHT_SCALE;
@@ -495,25 +506,60 @@ float calculateTerrainShadow(vec3 geometricNormal, vec3 lightDir, vec4 heightMap
     // Horizon angle accumulator (measured above tangent plane)
     float maxHorizonAngle = 0.0;
 
-    // March along light direction in UV space
-    // Step size accounts for spherical metric: longitude shrinks toward poles
-    float stepSize = 0.002; // Base UV step (adjust if needed)
+    // Convert tangent-space direction to local UV direction
+    // For spherical parameterization: u = longitude/(2π), v = latitude/π + 0.5
+    // Longitude distance = planetRadius * cos(latitude) * dLongitude
+    // Latitude distance = planetRadius * dLatitude
+    // So UV step: du = dx / (planetRadius * cos(lat)), dv = dy / planetRadius
+    
+    // Get latitude from local UV (v = 0.5 + asin(N.y)/π)
+    float latitude = (localUV.y - 0.5) * 3.14159265359;
+    float cosLat = cos(latitude);
+    
+    // UV direction from tangent-space direction
+    // lightTangentXY is (du_local * cosLat, dv_local) scaled by planetRadius
+    // Need to invert: du_local = lightTangentXY.x / (planetRadius * cosLat)
+    //                 dv_local = lightTangentXY.y / planetRadius
+    float planetRadiusScale = max(planetRadius, 1.0); // Prevent division by zero
+    vec2 uvDirection = vec2(
+        lightTangentXY.x / (planetRadiusScale * cosLat + 1e-6),
+        lightTangentXY.y / planetRadiusScale
+    );
+
+    // Current local UV position
+    vec2 currentLocalUV = localUV;
+
+    // Step size in local UV space (longitude/latitude)
+    // Each step corresponds to ~0.002 in local UV (adjust as needed)
+    float stepSize = 0.002;
     
     for(int i = 1; i <= SHADOW_SAMPLES; i++) {
         float t = float(i) * stepSize;
-        vec2 sampleUV = uv + lightUV * t;
+        
+        // March in local UV space
+        vec2 sampleLocalUV = currentLocalUV + uvDirection * t;
+        
+        // Wrap longitude, clamp latitude
+        sampleLocalUV.x = fract(sampleLocalUV.x);
+        sampleLocalUV.y = clamp(sampleLocalUV.y, 0.0, 1.0);
+        
+        // Transform to atlas coordinates for texture sampling
+        vec2 sampleAtlasUV = sampleLocalUV * texScale + texOffset;
         
         // Sample height at this position
-        vec4 sampleHeightPacked = texture(uHeightMap, sampleUV);
+        vec4 sampleHeightPacked = texture(uHeightMap, sampleAtlasUV);
         float sampleHeight = (sampleHeightPacked.r + sampleHeightPacked.g / 255.0) * HEIGHT_SCALE;
         
         // Height difference (world-space)
         float heightDiff = sampleHeight - currentHeight;
         
-        // Distance traveled in tangent plane (world-space approximation)
-        // Account for planet radius: texture step * planet_radius * scale
-        // For now use proportional distance, normalize by step
-        float dist = t * lightTangentLen;
+        // World-space distance along surface
+        // t is in local UV units: du = dLon/(2π), dv = dLat/π
+        // dLon = t * uvDirection.x * 2π, dLat = t * uvDirection.y * π
+        // Distance ≈ planetRadius * sqrt((cosLat * dLon)^2 + dLat^2)
+        float dLon = t * uvDirection.x * 6.28318530718;
+        float dLat = t * uvDirection.y * 3.14159265359;
+        float dist = planetRadiusScale * sqrt((cosLat * dLon) * (cosLat * dLon) + dLat * dLat);
         
         // Horizon angle above tangent plane
         if(dist > 0.0 && heightDiff > 0.0) {
@@ -578,7 +624,6 @@ void main() {
     vec3 nightColor = texture(uNightTexture, texCoord).rgb;
     float roughness = texture(uRoughness, texCoord).r;
     vec3 normalMapSample = texture(uNormalMap, texCoord).rgb;
-    vec4 heightMapSample = texture(uHeightMap, texCoord);
 
     // Perturb normal using cotangent frame (consistent tangent space)
     // Use world position and unwrapped UV for stable derivatives across seams
@@ -626,6 +671,9 @@ void main() {
         }
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);
     } else {
+        // Sample height map for terrain shadowing (only needed for planets, not stars)
+        vec4 heightMapSample = texture(uHeightMap, texCoord);
+        
         float diff = max(0.0, NdotL);
         float VdotN = max(dot(viewDir, geometricNormal), 0.0);
 
@@ -661,7 +709,11 @@ void main() {
         // Terrain self-shadowing from height map
         // Returns visibility in [0, 1] where 1 = fully lit, 0 = fully shadowed
         // Only applies on lit hemisphere (NdotL > 0)
-        float terrainShadow = calculateTerrainShadow(geometricNormal, vLightDir, heightMapSample, texCoord, vWorldPos, unwrappedUV);
+        // Local UV (longitude/latitude) for correct shadow marching
+        vec2 localUV = vec2(spunU, v);
+        // Planet radius - unit sphere scaled by model matrix, use 1.0 and absorb scale in HEIGHT_SCALE
+        float planetRadius = 1.0;
+        float terrainShadow = calculateTerrainShadow(geometricNormal, vLightDir, heightMapSample, texCoord, localUV, vTexScale, vTexOffset, planetRadius, vWorldPos, unwrappedUV);
         
         // Energy-conserving diffuse using MAPPED normal for surface detail
         // This allows normal maps to affect diffuse shading (bumpy surface catches light differently)
@@ -700,35 +752,55 @@ void main() {
 
 if(vCloudPage > -0.5) {
             float cloudAlpha = texture(uCloudTexture, texCoord).a;
-            
+
             // Soft cloud edges - use smoothstep for feathering
             float cloudEdge = smoothstep(0.05, 0.3, cloudAlpha);
-            
-            // Cloud shadows darken the surface beneath thick clouds (day only)
+
+            // Surface shadow from clouds
             float cloudShadow = clamp(cloudAlpha * 0.5 * diff, 0.0, 0.5);
             color *= (1.0 - cloudShadow);
-            
-            // Cloud lighting - clouds receive light independently (no terrain shadow)
-            // Use direct diffuse + specular without terrain shadow, but with atmospheric transmission
-            float cloudDiffuse = diffuseLambert(max(dot(normal, vLightDir), 0.0));
-            vec3 cloudDirectDiffuse = dayColor * vLightColor * cloudDiffuse;
-            vec3 cloudSpecular = specular / max(shadowVisibility, 0.001); // Remove terrain shadow from specular
-            
-            // Atmospheric transmission for clouds (separate from surface)
-            float cloudAtmosphereT = clamp(uAtmosphereTransmittance, 0.0, 1.0);
-            vec3 cloudDirectLighting = (cloudDirectDiffuse + cloudSpecular) * cloudAtmosphereT;
-            
+
+            // Cloud lighting
             float cloudLight = smoothstep(-0.1, 0.2, NdotL);
-            vec3 cloudColor = mix(ambient, cloudDirectLighting, cloudLight);
-            // Clouds are brighter than the surface: blend toward white based on illumination
-            cloudColor = mix(cloudColor, vec3(1.0), cloudLight * 0.4);
-            
-            // Cloud self-shadowing (darker at terminator and night side)
-            float cloudSelfShadow = 1.0 - smoothstep(-0.2, 0.0, NdotL);
+
+            vec3 cloudAmbient = vec3(0.12, 0.13, 0.16);
+
+            const float CLOUD_LIGHT_SCALE = 0.65;
+
+            vec3 cloudSunlight =
+                vLightColor *
+                atmosphereT *
+                max(NdotL, 0.0) *
+                CLOUD_LIGHT_SCALE;
+
+            vec3 cloudColor = mix(
+                cloudAmbient,
+                cloudSunlight + vec3(0.12),
+                cloudLight
+            );
+
+            // Subtle sunlit cloud highlights
+            cloudColor = mix(
+                cloudColor,
+                vec3(1.0),
+                cloudLight * 0.12
+            );
+
+            // Darker cloud undersides and night-side clouds
+            float cloudSelfShadow =
+                1.0 - smoothstep(-0.2, 0.0, NdotL);
+
             cloudColor *= (1.0 - cloudSelfShadow * 0.3);
-            
-            // Clamp cloud blend factor to prevent overshoot, with soft edges
-            float cloudBlend = min(cloudAlpha * 1.5 * diff * cloudEdge, 1.0);
+
+            // Preserve some cloud visibility on the night side
+            float cloudVisibility = mix(0.25, 1.0, diff);
+
+            float cloudBlend = clamp(
+                cloudAlpha * 1.2 * cloudVisibility * cloudEdge,
+                0.0,
+                0.85
+            );
+
             color = mix(color, cloudColor, cloudBlend);
         }
         
