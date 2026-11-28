@@ -22,8 +22,6 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showCameraGizmo", label: "Show Camera Gizmo" },
     { flag: "showFpsCounter", label: "Show FPS Counter" },
     { flag: "showCameraTarget", label: "Show Camera Target" },
-    { flag: "showBloom", label: "Show Bloom" },
-    { flag: "showHDR", label: "Show HDR" },
     { flag: "showColorGrading", label: "Show Color Grading" },
     { flag: "showVignette", label: "Show Vignette" },
     { flag: "showContrastSaturation", label: "Show Contrast Saturation" },
@@ -92,10 +90,9 @@ export function DebugModal() {
                             </Toggle>
                         </div>
                     ))}
-                    {flags.showBloom && (
-                        <div className="mt-4 flex flex-col gap-3 border-t border-muted pt-3">
-                            <span className="text-sm font-medium">Bloom Settings</span>
-                            <div className="flex flex-col gap-1">
+                    <div className="mt-4 flex flex-col gap-3 border-t border-muted pt-3">
+                        <span className="text-sm font-medium">Bloom Settings</span>
+                        <div className="flex flex-col gap-1">
                                 <div className="flex items-center justify-between">
                                     <Label className="text-xs">Brightness</Label>
                                     <span className="text-xs text-muted-foreground">{bloomSettings.brightness.toFixed(1)}</span>
@@ -161,7 +158,6 @@ export function DebugModal() {
                                 />
                             </div>
                         </div>
-                    )}
                 </div>
             </DialogContent>
         </Dialog>

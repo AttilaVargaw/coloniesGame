@@ -7,10 +7,9 @@ export interface ShaderProgramAttribs {
     instanceNormalMatrix: number;
     instanceLightDir: number;
     instanceLightColor: number;
-    instanceTexOffset: number;
-    instanceTexScale: number;
-    instanceEmissiveCloud: number;
-    instanceTilt: number;
+    instanceTexTransform: number;
+    instanceEmissiveCloudRotation: number;
+    instanceShadowParams: number;
     [key: string]: number;
 }
 

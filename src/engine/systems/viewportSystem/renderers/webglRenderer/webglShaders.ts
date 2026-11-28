@@ -24,7 +24,6 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["instanceTexTransform", "aInstanceTexTransform"],
         ["instanceEmissiveCloudRotation", "aInstanceEmissiveCloudRotation"],
         ["instanceShadowParams", "aInstanceShadowParams"],
-        ["instanceTilt", "aInstanceTilt"],
     ], [
         ["view", "uView"],
         ["projection", "uProjection"],
@@ -38,7 +37,6 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["heightMap", "uHeightMap"],
         ["tintColor", "uTintColor"],
         ["tintAlpha", "uTintAlpha"],
-        ["hdrMode", "uHdrMode"],
         ["atmosphereTransmittance", "uAtmosphereTransmittance"],
         ["terrainShadowsEnabled", "uTerrainShadowsEnabled"],
         ["terminatorDiagnostic", "uTerminatorDiagnostic"],

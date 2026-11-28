@@ -11,7 +11,7 @@ describe("DebugManager", () => {
         expect(dm.debugflags.drawOrbits).toBe(true)
         expect(dm.debugflags.showCameraGizmo).toBe(true)
         expect(dm.debugflags.showFpsCounter).toBe(true)
-        expect(dm.debugflags.showBloom).toBe(true)
+        expect(dm.debugflags.showJumpGraph).toBe(false)
         expect(dm.debugflags.showClickBoxes).toBe(false)
     })
 
@@ -25,10 +25,10 @@ describe("DebugManager", () => {
 
     it("toggling twice returns to original value", () => {
         const dm = new DebugManager()
-        dm.toggle("showBloom")
-        expect(dm.debugflags.showBloom).toBe(false)
-        dm.toggle("showBloom")
-        expect(dm.debugflags.showBloom).toBe(true)
+        dm.toggle("showJumpGraph")
+        expect(dm.debugflags.showJumpGraph).toBe(true)
+        dm.toggle("showJumpGraph")
+        expect(dm.debugflags.showJumpGraph).toBe(false)
     })
 
     it("all returns a copy of flags", () => {
@@ -76,11 +76,11 @@ describe("DebugSystem", () => {
         const system = new DebugSystem()
         system.addToEngine(engine)
 
-        debugManager.set("showBloom", true)
-        engine.addCommand(new DebugToggleCommand({ flag: "showBloom" }))
+        debugManager.set("showJumpGraph", false)
+        engine.addCommand(new DebugToggleCommand({ flag: "showJumpGraph" }))
         system.update(0)
 
-        expect(debugManager.debugflags.showBloom).toBe(false)
+        expect(debugManager.debugflags.showJumpGraph).toBe(true)
     })
 
     it("processes multiple commands and clears queue", () => {
@@ -88,7 +88,7 @@ describe("DebugSystem", () => {
         const system = new DebugSystem()
         system.addToEngine(engine)
 
-        engine.addCommand(new DebugToggleCommand({ flag: "showBloom" }))
+        engine.addCommand(new DebugToggleCommand({ flag: "showJumpGraph" }))
         engine.addCommand(new DebugToggleCommand({ flag: "showFpsCounter" }))
         system.update(0)
 

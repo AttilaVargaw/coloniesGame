@@ -164,7 +164,6 @@ export class ViewportSystem extends System {
 
         const {
             debugflags: {
-                showBloom,
                 showColorGrading,
                 showVignette,
                 showContrastSaturation,
@@ -182,7 +181,6 @@ export class ViewportSystem extends System {
         this.labelRenderer.drawNodes(context)
 
         this.webglRenderManager.projectNodes()
-        this.webglRenderManager.setShowBloom(showBloom)
         this.webglRenderManager.render()
 
         this.drawHoverIndicator(context)

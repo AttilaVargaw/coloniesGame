@@ -97,9 +97,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private quadVao: WebGLBuffer | null = null
     private quadIndexBuffer: WebGLBuffer | null = null
     private quadIndexCount = 0
-    private _showBloom = false
-    private hdrEnabled = false
-    private bloomHdrEnabled = false // Tracks HDR state when bloom framebuffers were last created
     private hdrFramebuffer: WebGLFramebuffer | null = null
     private hdrTexture: WebGLTexture | null = null
     // Reference to atmosphere renderer for surface-atmosphere integration
@@ -366,9 +363,9 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             const normalMatrix = mat3.create()
             mat3.normalFromMat4(normalMatrix, model)
 
-            const poolOffset = this.pendingInstances.length * 47
-            if(poolOffset + 47 > this.sphereInstancePool!.length) {
-                const newSize = Math.max(this.sphereInstancePool!.length * 2, poolOffset + 47 + this.MAX_SPHERE_INSTANCES * 47)
+            const poolOffset = this.pendingInstances.length * 43
+            if(poolOffset + 43 > this.sphereInstancePool!.length) {
+                const newSize = Math.max(this.sphereInstancePool!.length * 2, poolOffset + 43 + this.MAX_SPHERE_INSTANCES * 43)
                 const newPool = new Float32Array(newSize)
                 newPool.set(this.sphereInstancePool!)
                 this.sphereInstancePool = newPool
@@ -382,15 +379,13 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             pool.set([atlasEntry.u0, atlasEntry.v0, atlasEntry.u1 - atlasEntry.u0, atlasEntry.v1 - atlasEntry.v0], poolOffset + 31)
             // emissiveCloudRotation: emitLight, cloudPage, rotation, unused (vec4)
             pool.set([node.color.emitLight ? 1.0 : 0.0, cloudPage, node.texture.rotation ?? 0, 0], poolOffset + 35)
-            // tilt: tiltAxis.x, tiltAxis.y, tiltAxis.z, tilt (vec4)
-            pool.set([node.texture.tiltAxis?.[0] ?? 0, node.texture.tiltAxis?.[1] ?? 0, node.texture.tiltAxis?.[2] ?? 1, node.texture.tilt ?? 0], poolOffset + 39)
             // shadowParams: planetRadius, terrainReliefScale, shadowQuality, shadowStrength (vec4)
             // Get planet radius from transform scale (assuming uniform scale)
             const planetRadius = scale
             const terrainReliefScale = 0.05 // Default, could be per-planet
             const shadowQuality = 6 // Medium quality default
             const shadowStrength = 0.45 // Default shadow strength
-            pool.set([planetRadius, terrainReliefScale, shadowQuality, shadowStrength], poolOffset + 43)
+            pool.set([planetRadius, terrainReliefScale, shadowQuality, shadowStrength], poolOffset + 39)
 
             this.pendingInstances.push({
                 page: atlasEntry.page,
@@ -434,9 +429,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         const sortedGroups = sortGroupsByDepth(this.groupsMap)
 
         this.renderPass(gl, this.shader, this.hdrFramebuffer, gl.canvas.width, gl.canvas.height, sortedGroups, camera)
-        if(this._showBloom) {
-            this.renderGpuBloom(gl)
-        }
+        this.renderGpuBloom(gl)
     }
     protected getCullMargin(node: WebGLSphereNode): number {
         return node.radius.radius
@@ -446,14 +439,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     }
     protected shouldSkipProjection(_node: WebGLSphereNode, _cameraDistance: number, _cameraScale: number): boolean {
         return false
-    }
-
-    setShowBloom(value: boolean) {
-        this._showBloom = value
-    }
-
-    setHdr(enabled: boolean) {
-        this.hdrEnabled = enabled
     }
 
     setHdrFramebuffer(framebuffer: WebGLFramebuffer | null) {
@@ -489,12 +474,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.bloomTexture = gl.createTexture()
 
         gl.bindTexture(gl.TEXTURE_2D, this.bloomTexture)
-        // Use RGBA16F for HDR bloom when HDR is supported, otherwise RGBA8
-        if (this.hdrEnabled) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
-        } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-        }
+        // Use RGBA16F for HDR bloom (mandatory HDR pipeline)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -542,13 +523,12 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         gl.uniform3f(shader.uniforms.tintColor, 1, 1, 1)
         gl.uniform1f(shader.uniforms.tintAlpha, 0)
         gl.uniform1f(shader.uniforms.time, performance.now() / 1000.0)
-        gl.uniform1f(shader.uniforms.hdrMode, this.hdrEnabled ? 1.0 : 0.0)
 
         if(!this.instanceBuffer) {
             this.instanceBuffer = gl.createBuffer()
         }
 
-        const instanceStride = 47 * 4
+        const instanceStride = 43 * 4
 
         let lastDayPage = -1
         let lastNightPage = -1
@@ -580,11 +560,11 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffer)
 
-            const totalFloats = instances.length * 47
-            this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_SPHERE_INSTANCES * 47)
+            const totalFloats = instances.length * 43
+            this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_SPHERE_INSTANCES * 43)
             const batch = this.sphereBatchBuffer!.subarray(0, totalFloats)
             for(let i = 0; i < instances.length; i++) {
-                batch.set(this.sphereInstancePool!.subarray(instances[i].offset, instances[i].offset + 47), i * 47)
+                batch.set(this.sphereInstancePool!.subarray(instances[i].offset, instances[i].offset + 43), i * 43)
             }
 
             const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.sphereInstanceBufferCapacity)
@@ -603,7 +583,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             setupInstancedAttrib(gl, shader.attribs.instanceTexTransform, 4, 31 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation, 4, 35 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceShadowParams, 4, 39 * 4, instanceStride)
-            setupInstancedAttrib(gl, shader.attribs.instanceTilt, 4, 43 * 4, instanceStride)
 
             // Update atmosphere uniforms per group (per planet)
             // Use first instance in group to get atmosphere parameters
@@ -656,7 +635,6 @@ resetInstancedAttrib(gl, modelLoc + 2)
         resetInstancedAttrib(gl, shader.attribs.instanceTexTransform)
         resetInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation)
         resetInstancedAttrib(gl, shader.attribs.instanceShadowParams)
-        resetInstancedAttrib(gl, shader.attribs.instanceTilt)
         gl.disableVertexAttribArray(shader.attribs.position)
         gl.disableVertexAttribArray(shader.attribs.normal)
 
@@ -680,10 +658,9 @@ resetInstancedAttrib(gl, modelLoc + 2)
 
         const bw = Math.min(WebGLSphereRenderer.MAX_BLOOM_DIMENSION, Math.max(1, Math.floor(gl.canvas.width / 2)))
         const bh = Math.min(WebGLSphereRenderer.MAX_BLOOM_DIMENSION, Math.max(1, Math.floor(gl.canvas.height / 2)))
-        if(bw !== this.bloomWidth || bh !== this.bloomHeight || this.hdrEnabled !== this.bloomHdrEnabled) {
+        if(bw !== this.bloomWidth || bh !== this.bloomHeight) {
             this.createBloomFramebuffer(gl)
             this.createBlurFramebuffers(gl)
-            this.bloomHdrEnabled = this.hdrEnabled
         }
 
         // Extract bright pixels from HDR buffer via fullscreen quad instead of re-drawing all sphere geometry
@@ -753,12 +730,8 @@ resetInstancedAttrib(gl, modelLoc + 2)
         this.blurFramebufferA = gl.createFramebuffer()
         this.blurTextureA = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, this.blurTextureA)
-        // Use RGBA16F for HDR blur when HDR is supported, otherwise RGBA8
-        if (this.hdrEnabled) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
-        } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-        }
+        // Use RGBA16F for HDR blur (mandatory HDR pipeline)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -769,12 +742,8 @@ resetInstancedAttrib(gl, modelLoc + 2)
         this.blurFramebufferB = gl.createFramebuffer()
         this.blurTextureB = gl.createTexture()
         gl.bindTexture(gl.TEXTURE_2D, this.blurTextureB)
-        // Use RGBA16F for HDR blur when HDR is supported, otherwise RGBA8
-        if (this.hdrEnabled) {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
-        } else {
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
-        }
+        // Use RGBA16F for HDR blur (mandatory HDR pipeline)
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
@@ -913,8 +882,8 @@ resetInstancedAttrib(gl, modelLoc + 2)
 
         this.initBuffers()
 
-        this.sphereInstancePool = new Float32Array(this.MAX_SPHERE_INSTANCES * 47)
-        this.sphereBatchBuffer = new Float32Array(this.MAX_SPHERE_INSTANCES * 47)
+        this.sphereInstancePool = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
+        this.sphereBatchBuffer = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
     }
 
     private initBuffers() {

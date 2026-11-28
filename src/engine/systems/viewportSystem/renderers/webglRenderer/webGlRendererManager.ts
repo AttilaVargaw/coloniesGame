@@ -20,7 +20,6 @@ export class WebglRenderManager {
     private hdrDepthBuffer: WebGLRenderbuffer | null = null
     private hdrWidth = 0
     private hdrHeight = 0
-    private hdrSupported = false
     private toneMapBloomShader: ReturnType<typeof createToneMapBloomShaderProgram> | null = null
     private toneMapQuadBuffer: WebGLBuffer | null = null
     private toneMapQuadIndexBuffer: WebGLBuffer | null = null
@@ -38,27 +37,29 @@ export class WebglRenderManager {
     }
 
     addToEngine(engine: Engine) {
+        this.engine = engine
+
+        const gl = this.engine.getCanvas("webgl2")!.getContext("webgl2")!
+
+        // HDR pipeline requires EXT_color_buffer_float for RGBA16F render targets
+        const hdrSupported = !!gl.getExtension("EXT_color_buffer_float")
+        if(!hdrSupported) {
+            throw new Error("HDR rendering requires EXT_color_buffer_float extension which is not supported")
+        }
+
         this.sphereRenderer.addToEngine(engine).init()
         this.rectRenderer.addToEngine(engine).init()
         this.atmosphereRenderer.addToEngine(engine).init()
         this.orbitRenderer.addToEngine(engine).init()
         this.diskRenderer.addToEngine(engine).init()
 
-        this.engine = engine
+        this.ensureHdrFramebuffer(gl)
+        this.toneMapBloomShader = createToneMapBloomShaderProgram(gl)
+        this.initToneMapQuad(gl)
 
-        const gl = this.engine.getCanvas("webgl2")!.getContext("webgl2")!
-
-        this.hdrSupported = !!gl.getExtension("EXT_color_buffer_float")
-        if(this.hdrSupported) {
-            this.toneMapBloomShader = createToneMapBloomShaderProgram(gl)
-            this.initToneMapQuad(gl)
-        }
-
-        this.sphereRenderer.setHdr(this.hdrSupported)
-        this.sphereRenderer.setHdrFramebuffer(null)
-        this.sphereRenderer.setHdrTexture(null)
-        this.atmosphereRenderer.setHdr(this.hdrSupported)
-        this.atmosphereRenderer.setHdrFramebuffer(null)
+        this.sphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
+        this.sphereRenderer.setHdrTexture(this.hdrTexture)
+        this.atmosphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
     }
 
     removeFromEngine() {
@@ -85,10 +86,6 @@ export class WebglRenderManager {
         return this.rectRenderer
     }
 
-    setShowBloom(value: boolean) {
-        this.sphereRenderer.setShowBloom(value)
-    }
-
     render() {
         const glCanvas = this.engine?.getCanvas("webgl2")
         const canvas = this.engine?.getCanvas("2d")
@@ -104,54 +101,40 @@ export class WebglRenderManager {
             glCanvas.style.height = canvas.style.height
         }
 
-        const debugManager = this.engine?.getDebugManager()
-        const hdrEnabled = this.hdrSupported && (debugManager?.debugflags.showHDR ?? true)
-        const bloomEnabled = hdrEnabled && (debugManager?.debugflags.showBloom ?? true)
+        // Ensure HDR framebuffer matches canvas size
+        const hdrRecreated = this.ensureHdrFramebuffer(gl)
 
-        this.sphereRenderer.setHdr(hdrEnabled)
-        this.atmosphereRenderer.setHdr(hdrEnabled)
-
-        if(hdrEnabled) {
-            this.ensureHdrFramebuffer(gl)
+        // If HDR framebuffer was recreated, update renderer references
+        if(hdrRecreated) {
             this.sphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
             this.sphereRenderer.setHdrTexture(this.hdrTexture)
             this.atmosphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
-            gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
-            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-            gl.clearColor(0, 0, 0, 0)
-            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-        } else {
-            this.sphereRenderer.setHdrFramebuffer(null)
-            this.atmosphereRenderer.setHdrFramebuffer(null)
-            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-            gl.clearColor(0, 0, 0, 0)
-            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
         }
+
+        // Bind HDR framebuffer and clear
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+        gl.clearColor(0, 0, 0, 0)
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
 
         this.projectNodes()
 
+        // Everything renders into the same HDR depth buffer so spheres
+        // (drawn last) correctly occlude rects/orbits where they overlap,
+        // matching the LDR draw order: orbit → rect → sphere → atmosphere.
         this.orbitRenderer.drawNodes()
-        if(hdrEnabled) {
-            // Everything renders into the same HDR depth buffer so spheres
-            // (drawn last) correctly occlude rects/orbits where they overlap,
-            // matching the LDR draw order: orbit → rect → sphere → atmosphere.
-            this.rectRenderer.drawNodes()
-            this.sphereRenderer.drawNodes()
-            this.atmosphereRenderer.drawNodes()
-            this.diskRenderer.drawNodes()
+        this.rectRenderer.drawNodes()
+        this.sphereRenderer.drawNodes()
+        this.atmosphereRenderer.drawNodes()
+        this.diskRenderer.drawNodes()
 
-            // Always do tone mapping when HDR is enabled
-            // If bloom is also enabled, include bloom in the composite
-            const bloomTexture = bloomEnabled ? this.sphereRenderer.getBloomResultTexture() : null
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-            this.toneMapPass(gl, bloomTexture, bloomEnabled)
-        } else {
-            this.rectRenderer.drawNodes()
-            this.sphereRenderer.drawNodes()
-            this.atmosphereRenderer.drawNodes()
-            this.diskRenderer.drawNodes()
-        }
+        // Run bloom extraction and blur
+        const bloomTexture = this.sphereRenderer.getBloomResultTexture()
+
+        // Tone map pass (includes bloom composition)
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+        this.toneMapPass(gl, bloomTexture)
 
         const { cssHeight, cssWidth } = this.viewport.camera!
 
@@ -178,11 +161,11 @@ export class WebglRenderManager {
         this.toneMapQuadIndexCount = indices.length
     }
 
-    private ensureHdrFramebuffer(gl: WebGL2RenderingContext): void {
+    private ensureHdrFramebuffer(gl: WebGL2RenderingContext): boolean {
         const width = gl.canvas.width
         const height = gl.canvas.height
         if(this.hdrFramebuffer && this.hdrWidth === width && this.hdrHeight === height) {
-            return
+            return false
         }
         if(this.hdrFramebuffer) {
             gl.deleteFramebuffer(this.hdrFramebuffer)
@@ -222,9 +205,10 @@ export class WebglRenderManager {
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         this.hdrWidth = width
         this.hdrHeight = height
+        return true
     }
 
-    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null, bloomEnabled: boolean): void {
+    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null): void {
         if(!this.toneMapBloomShader || !this.hdrTexture || !this.toneMapQuadBuffer || !this.toneMapQuadIndexBuffer) {
             return
         }
@@ -249,7 +233,7 @@ export class WebglRenderManager {
         gl.uniform1i(this.toneMapBloomShader.uniforms.hdrTexture, 0)
         gl.uniform1i(this.toneMapBloomShader.uniforms.bloomTexture, 1)
         gl.uniform1f(this.toneMapBloomShader.uniforms.exposure, 1.15)
-        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, bloomEnabled ? 1.25 : 0.0)
+        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, 1.25)
 
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)

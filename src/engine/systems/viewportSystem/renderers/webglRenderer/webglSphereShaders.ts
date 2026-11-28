@@ -13,7 +13,6 @@ in vec3 aInstanceLightColor;
 in vec4 aInstanceTexTransform;    // x=texOffset.x, y=texOffset.y, z=texScale.x, w=texScale.y
 in vec4 aInstanceEmissiveCloudRotation; // x=emissive, y=cloudPage, z=rotation, w=unused
 in vec4 aInstanceShadowParams;    // x=planetRadius, y=terrainReliefScale, z=shadowQuality, w=shadowStrength
-in vec4 aInstanceTilt;
 
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -360,7 +359,6 @@ uniform vec3 uAmbientColor;
 uniform vec3 uCameraPosition;
 uniform vec3 uTintColor;
 uniform float uTintAlpha;
-uniform float uHdrMode;
 uniform float uAtmosphereTransmittance; // Atmospheric transmission (T_view) from atmosphere renderer
 uniform float uTerrainShadowsEnabled; // 0 = disabled, 1 = enabled (debug flag)
 uniform float uTerminatorDiagnostic; // 0 = disabled, 1 = show NdotL grayscale diagnostic
@@ -740,21 +738,18 @@ void main() {
         float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
         color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
         
+        // Always output linear HDR - tone mapping happens in post-process
+        // Stars are brighter than planets: scale into HDR range so the
+        // brightest core exceeds 1.0 and blooms, but keep most of the
+        // disk below ~1.0 so ACES tone mapping preserves surface detail
+        // (granulation + sunspots) instead of crushing it to white.
+        color *= 4.0;
+        
         // Post-processing flag: if disabled, output raw linear color
         if(uShowPostProcessing <= 0.5) {
             // Output raw linear color
-        } else if(uHdrMode > 0.5) {
-            // Stars are brighter than planets: scale into HDR range so the
-            // brightest core exceeds 1.0 and blooms, but keep most of the
-            // disk below ~1.0 so ACES tone mapping preserves surface detail
-            // (granulation + sunspots) instead of crushing it to white.
-            color *= 4.0;
-            // Output LINEAR HDR - tone mapping happens in post-process
-        } else {
-            // Non-HDR: apply tone mapping and gamma directly
-            color = ACESFilm(color);
-            color = srgbEncode(color);
         }
+        
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);
 } else {
         // Sample height map for terrain shadowing (only needed for planets, not stars)
@@ -957,13 +952,9 @@ void main() {
         // Post-processing flag: if disabled, output raw linear color
         if(uShowPostProcessing <= 0.5) {
             // Output raw linear color
-        } else if(uHdrMode > 0.5) {
+        } else {
             // HDR mode: output LINEAR color (no tone mapping, no gamma)
             // Tone mapping will be applied in the post-process pass
-        } else {
-            // Non-HDR: apply tone mapping and gamma directly
-            color = ACESFilm(color);
-            color = srgbEncode(color);
         }
 
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);

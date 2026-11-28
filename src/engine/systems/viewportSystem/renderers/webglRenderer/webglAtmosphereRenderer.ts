@@ -55,16 +55,11 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         const aspectRatio = camera.context.canvas.width / camera.context.canvas.height
         mat4.perspective(this.projection, camera.fieldOfView, aspectRatio, camera.minDistance * 0.1, camera.maxDistance * 2)
 
-        const targetFramebuffer = this.hdrEnabled ? this.hdrFramebuffer : null
         const width = gl.canvas.width
         const height = gl.canvas.height
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFramebuffer)
-        if(targetFramebuffer) {
-            gl.viewport(0, 0, width, height)
-        } else {
-            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
+        gl.viewport(0, 0, width, height)
 
         gl.useProgram(this.shader.program)
 
@@ -230,16 +225,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     private sphereBatchBuffer: Float32Array | null = null
     private atmosphereInstanceBufferCapacity = 0
     private pendingInstances: Array<{ depth: number; offset: number; entityId: string }> = []
-    private _showBloom = false
-    private hdrEnabled = false
     private hdrFramebuffer: WebGLFramebuffer | null = null
 
     private view = mat4.create()
     private projection = mat4.create()
-
-    setHdr(enabled: boolean) {
-        this.hdrEnabled = enabled
-    }
 
     setHdrFramebuffer(framebuffer: WebGLFramebuffer | null) {
         this.hdrFramebuffer = framebuffer
