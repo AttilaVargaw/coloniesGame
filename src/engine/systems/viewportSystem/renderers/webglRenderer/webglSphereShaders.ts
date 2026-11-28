@@ -33,7 +33,6 @@ out vec2 vTexOffset;
 out vec2 vTexScale;
 out float vCloudPage;
 out float vRotationAngle;
-out vec4 vTilt;
 out float vPlanetRadius;
 out float vTerrainReliefScale;
 flat out int vShadowQuality;
@@ -50,7 +49,6 @@ void main() {
     vTexScale = aInstanceTexTransform.zw;
     vCloudPage = aInstanceEmissiveCloudRotation.y;
     vRotationAngle = aInstanceEmissiveCloudRotation.z;
-    vTilt = aInstanceTilt;
     vPlanetRadius = aInstanceShadowParams.x;
     vTerrainReliefScale = aInstanceShadowParams.y;
     vShadowQuality = int(aInstanceShadowParams.z);
@@ -347,7 +345,6 @@ in vec2 vTexOffset;
 in vec2 vTexScale;
 in float vCloudPage;
 in float vRotationAngle;
-in vec4 vTilt;
 in float vPlanetRadius;
 in float vTerrainReliefScale;
 flat in int vShadowQuality;
@@ -367,21 +364,12 @@ uniform float uHdrMode;
 uniform float uAtmosphereTransmittance; // Atmospheric transmission (T_view) from atmosphere renderer
 uniform float uTerrainShadowsEnabled; // 0 = disabled, 1 = enabled (debug flag)
 uniform float uTerminatorDiagnostic; // 0 = disabled, 1 = show NdotL grayscale diagnostic
+uniform float uShowNormalMap; // 0 = disabled, 1 = enabled (debug flag)
+uniform float uShowPostProcessing; // 0 = disabled, 1 = enabled (debug flag)
 
 layout(location = 0) out vec4 fragColor;
 
 ${ACES_FILM_FUNCTION}
-
-vec3 rotateAboutAxis(vec3 v, float angle, vec3 axis) {
-    float axisLen = length(axis);
-    if (axisLen < 1e-6) {
-        return v; // No rotation if axis is zero
-    }
-    axis = axis / axisLen;
-    float cosA = cos(angle);
-    float sinA = sin(angle);
-    return v * cosA + cross(axis, v) * sinA + axis * dot(axis, v) * (1.0 - cosA);
-}
 
 // Cotangent frame for consistent tangent-space normal mapping
 // Uses world position for derivatives to avoid view-dependent tangent frames
@@ -475,8 +463,7 @@ mat3 cotangentFrame(vec3 N, vec3 p, vec2 uv) {
     return mat3(T, B, N);
 }
 
-vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 map, float strength) {
-    vec3 NfromMap = map * 2.0 - 1.0;
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 NfromMap, float strength) {
     NfromMap.xy *= strength;
     mat3 TBN = cotangentFrame(N, p, uv);
     return normalize(TBN * NfromMap);
@@ -668,11 +655,21 @@ float specularBlinnPhong(float NdotH, float roughness) {
     return pow(max(NdotH, 0.0), specPower) * (specPower + 2.0) * 0.15915494309; // (specPower+2)/(2*PI)
 }
 
+// Specular anti-aliasing using geometric normal derivatives
+// Adds variance to roughness based on normal map frequency to prevent highlight flickering
+float specularAntiAliasing(float roughness, vec3 geometricNormal) {
+    vec3 dNdx = dFdx(geometricNormal);
+    vec3 dNdy = dFdy(geometricNormal);
+
+    float normalVariance = dot(dNdx, dNdx) + dot(dNdy, dNdy);
+
+    float roughnessAA = sqrt(roughness * roughness + normalVariance);
+    roughnessAA = clamp(roughnessAA, 0.04, 1.0);
+    return roughnessAA;
+}
+
 void main() {
     vec3 geometricNormal = normalize(vNormal);
-    if(vTilt.w != 0.0) {
-        geometricNormal = rotateAboutAxis(geometricNormal, -vTilt.w, vTilt.xyz);
-    }
     float u = 0.5 + atan(geometricNormal.z, geometricNormal.x) * 0.15915494309; // 1/(2*PI)
     float v = 0.5 + asin(geometricNormal.y) * 0.31830988618; // 1/PI
     float spunU = fract(u - vRotationAngle * 0.15915494309); // 1/(2*PI)
@@ -703,8 +700,13 @@ void main() {
     vec3 dayColor = texture(uTexture, texCoord).rgb;
     vec3 nightColor = texture(uNightTexture, texCoord).rgb;
     float roughness = texture(uRoughness, texCoord).r;
-    vec3 normalMapSample = texture(uNormalMap, texCoord).rgb;
-
+    
+    // Sample normal map and renormalize (mipmap interpolation breaks unit length)
+    // Conditionally disabled via debug flag
+    vec3 normalMapSample = uShowNormalMap > 0.5 
+        ? normalize(texture(uNormalMap, texCoord).rgb * 2.0 - 1.0) 
+        : vec3(0.0, 0.0, 1.0);
+    
     // Perturb normal using cotangent frame (consistent tangent space)
     // Use local UV (spunU, v) for stable derivatives across seams
     // Normal map strength of 1.0 for full effect, 0.0 for flat
@@ -714,7 +716,8 @@ void main() {
     // Blend between geometric and mapped normal
     // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
     // We want mapped normal on lit hemisphere (NdotL > 0), geometric on night side
-    float normalBlend = smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL);
+    // Only blend when normal map is enabled
+    float normalBlend = uShowNormalMap > 0.5 ? smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL) : 0.0;
     vec3 normal = normalize(mix(geometricNormal, mappedNormal, normalBlend));
 
     if(vEmissive > 0.5) {
@@ -737,7 +740,10 @@ void main() {
         float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
         color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
         
-        if(uHdrMode > 0.5) {
+        // Post-processing flag: if disabled, output raw linear color
+        if(uShowPostProcessing <= 0.5) {
+            // Output raw linear color
+        } else if(uHdrMode > 0.5) {
             // Stars are brighter than planets: scale into HDR range so the
             // brightest core exceeds 1.0 and blooms, but keep most of the
             // disk below ~1.0 so ACES tone mapping preserves surface detail
@@ -759,30 +765,42 @@ void main() {
         
         // Blinn-Phong specular with energy conservation
         // Use geometric normal for specular to avoid normal map noise on large-scale highlights
-        vec3 halfVec = normalize(vLightDir + viewDir);
+        
+        // Clamp roughness to safe range to prevent infinite specular power and highlight instability
+        float roughnessClamped = clamp(roughness, 0.04, 1.0);
+        
+        // Specular anti-aliasing using geometric normal derivatives
+        // Adds variance to roughness based on normal frequency to prevent highlight flickering
+        float roughnessAA = specularAntiAliasing(roughnessClamped, geometricNormal);
+        
+        // Protected half-vector calculation: guard against zero-length when light and view are opposite
+        vec3 halfVecSum = vLightDir + viewDir;
+        float halfVecLen = length(halfVecSum);
+        vec3 halfVec = halfVecLen > 1e-4 ? halfVecSum / halfVecLen : vec3(0.0, 0.0, 1.0);
+        
         vec3 specNormal = geometricNormal;
         float NdotH = max(dot(specNormal, halfVec), 0.0);
         float VdotH = max(dot(viewDir, halfVec), 0.0);
-
+        
         // Specular with Fresnel - F0 is constant for dielectric (0.03), not roughness-dependent
         // For metallic surfaces, a separate metallic map would be needed
         float F0 = 0.03;
         float fresnel = fresnelSchlick(VdotH, F0);
-        float spec = specularBlinnPhong(NdotH, roughness) * fresnel;
-
+        float spec = specularBlinnPhong(NdotH, roughnessAA) * fresnel;
+        
         // Specular color (tinted by light color for colored stars)
         // Only apply specular on lit hemisphere (mask with diff for geometric terminator)
-        vec3 specular = vLightColor * spec * (1.0 - roughness) * diff;
+        vec3 specular = vLightColor * spec * (1.0 - roughnessClamped) * diff;
 
-        // Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
+// Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
         // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
         // For water (roughness ~ 0), we want STRONG glint -> 1.0 - smoothstep(0.0, 0.1, roughness)
-        float waterGlint = 1.0 - smoothstep(0.0, 0.1, roughness); // 1.0 at roughness=0, 0.0 at roughness>=0.1
+        float waterGlint = 1.0 - smoothstep(0.0, 0.1, roughnessClamped); // 1.0 at roughness=0, 0.0 at roughness>=0.1
         specular *= (1.0 + waterGlint * 3.0); // Up to 4x boost for perfectly smooth water
-
+        
         // Additional Fresnel-based water specular at grazing angles
         // Water mask: strong for smooth surfaces (water), weak for rough (land)
-        float waterMask = 1.0 - smoothstep(0.0, 0.15, roughness); // 1.0 at roughness=0, 0.0 at roughness>=0.15
+        float waterMask = 1.0 - smoothstep(0.0, 0.15, roughnessClamped); // 1.0 at roughness=0, 0.0 at roughness>=0.15
         float waterFresnel = pow(1.0 - VdotN, 5.0);
         specular += vLightColor * waterFresnel * waterMask * 0.8 * diff;
 
@@ -936,7 +954,10 @@ void main() {
             color = mix(color, cloudColor, cloudBlend);
         }
         
-        if(uHdrMode > 0.5) {
+        // Post-processing flag: if disabled, output raw linear color
+        if(uShowPostProcessing <= 0.5) {
+            // Output raw linear color
+        } else if(uHdrMode > 0.5) {
             // HDR mode: output LINEAR color (no tone mapping, no gamma)
             // Tone mapping will be applied in the post-process pass
         } else {

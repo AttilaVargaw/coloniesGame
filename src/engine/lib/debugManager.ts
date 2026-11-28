@@ -42,6 +42,8 @@ export const DEBUG_FLAGS = {
     showAtmosphere: true,
     showTerrainShadows: false,
     showTerminatorDiagnostic: false,
+    showNormalMap: true,
+    showPostProcessing: true,
 }
 
 export class DebugManager {

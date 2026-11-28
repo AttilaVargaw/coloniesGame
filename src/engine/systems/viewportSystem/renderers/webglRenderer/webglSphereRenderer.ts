@@ -119,7 +119,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             // const gl = this.gl
             this.atlas = new WebGLTextureAtlas(1024, 512)
             this.nightAtlas = new WebGLTextureAtlas(1024, 512)
-            this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
+            // Roughness atlas uses LINEAR filtering without mipmaps to prevent
+            // incorrect roughness interpolation in mipmaps
+            // 0x2601 = gl.LINEAR
+            this.roughnessAtlas = new WebGLTextureAtlas(1024, 512, 0x2601)
             this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
             this.normalAtlas = new WebGLTextureAtlas(1024, 512)
             this.heightAtlas = new WebGLTextureAtlas(1024, 512)
@@ -174,7 +177,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
             this.atlas = new WebGLTextureAtlas(1024, 512)
             this.nightAtlas = new WebGLTextureAtlas(1024, 512)
-            this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
+            // Roughness atlas uses LINEAR filtering without mipmaps to prevent
+            // incorrect roughness interpolation in mipmaps
+            // 0x2601 = gl.LINEAR
+            this.roughnessAtlas = new WebGLTextureAtlas(1024, 512, 0x2601)
             this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
             this.normalAtlas = new WebGLTextureAtlas(1024, 512)
             this.heightAtlas = new WebGLTextureAtlas(1024, 512)
@@ -345,6 +351,13 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             const model = mat4.create()
             mat4.identity(model)
             mat4.translate(model, model, worldPos)
+
+            // Apply tilt rotation to model matrix before scaling
+            const tilt = node.texture.tilt ?? 0
+            const tiltAxis = node.texture.tiltAxis ?? [0, 1, 0]
+            if(tilt !== 0) {
+                mat4.rotate(model, model, tilt, tiltAxis)
+            }
 
             const scale = node.radius.radius
 
@@ -608,6 +621,14 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 // Terminator diagnostic debug flag
                 const terminatorDiagnostic = this.engine?.getDebugManager().debugflags.showTerminatorDiagnostic ?? false
                 gl.uniform1f(shader.uniforms.terminatorDiagnostic, terminatorDiagnostic ? 1.0 : 0.0)
+                
+                // Normal map debug flag
+                const showNormalMap = this.engine?.getDebugManager().debugflags.showNormalMap ?? true
+                gl.uniform1f(shader.uniforms.showNormalMap, showNormalMap ? 1.0 : 0.0)
+                
+                // Post-processing debug flag
+                const showPostProcessing = this.engine?.getDebugManager().debugflags.showPostProcessing ?? true
+                gl.uniform1f(shader.uniforms.showPostProcessing, showPostProcessing ? 1.0 : 0.0)
             }
 
             lastDayPage = bindPageTexture(gl, this.atlas.getTextures(gl), dayPage, 0, shader.uniforms.texture, lastDayPage)
@@ -851,7 +872,10 @@ resetInstancedAttrib(gl, modelLoc + 2)
         this.glCanvas.style.pointerEvents = "none"
         this.atlas = new WebGLTextureAtlas(1024, 512)
         this.nightAtlas = new WebGLTextureAtlas(1024, 512)
-        this.roughnessAtlas = new WebGLTextureAtlas(1024, 512)
+        // Roughness atlas uses LINEAR filtering without mipmaps to prevent
+        // incorrect roughness interpolation in mipmaps
+        // 0x2601 = gl.LINEAR
+        this.roughnessAtlas = new WebGLTextureAtlas(1024, 512, 0x2601)
         this.cloudAtlas = new WebGLTextureAtlas(1024, 512)
         this.normalAtlas = new WebGLTextureAtlas(1024, 512)
         this.heightAtlas = new WebGLTextureAtlas(1024, 512)

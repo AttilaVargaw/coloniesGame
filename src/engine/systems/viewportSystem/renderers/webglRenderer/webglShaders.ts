@@ -42,5 +42,7 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["atmosphereTransmittance", "uAtmosphereTransmittance"],
         ["terrainShadowsEnabled", "uTerrainShadowsEnabled"],
         ["terminatorDiagnostic", "uTerminatorDiagnostic"],
+        ["showNormalMap", "uShowNormalMap"],
+        ["showPostProcessing", "uShowPostProcessing"],
     ])
 }

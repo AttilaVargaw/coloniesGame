@@ -32,8 +32,10 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showFrameTime", label: "Show Frame Time" },
     { flag: "showClickBoxes", label: "Show Click Boxes" },
     { flag: "showAtmosphere", label: "Show Atmosphere" },
-    { flag: "showTerrainShadows", label: "Show Terran Shadows" },
+    { flag: "showTerrainShadows", label: "Show Terrain Shadows" },
     { flag: "showTerminatorDiagnostic", label: "Show Terminator" },
+    { flag: "showNormalMap", label: "Show Normal Map" },
+    { flag: "showPostProcessing", label: "Show Post Processing" },
 ] as const
 
 export function DebugModal() {

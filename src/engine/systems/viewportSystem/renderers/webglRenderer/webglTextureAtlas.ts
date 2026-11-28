@@ -18,11 +18,13 @@ class AtlasPage {
     readonly canvas: HTMLCanvasElement
     private texture: WebGLTexture | null = null
     private dirty = true
+    private readonly minFilter: number
 
-    constructor(public size: number, public cellSize: number) {
+    constructor(public size: number, public cellSize: number, minFilter: number = 0x2703) { // gl.LINEAR_MIPMAP_LINEAR
         this.canvas = getPlatform().createCanvas()
         this.canvas.width = size
         this.canvas.height = size
+        this.minFilter = minFilter
     }
 
     addTexture(_key: string, source: TextureSource, index: number): { u0: number; v0: number; u1: number; v1: number } {
@@ -77,7 +79,7 @@ class AtlasPage {
         const texture = gl.createTexture()!
         gl.bindTexture(gl.TEXTURE_2D, texture)
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.canvas)
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, this.minFilter)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
@@ -86,7 +88,9 @@ class AtlasPage {
             gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT))
         }
 
-        gl.generateMipmap(gl.TEXTURE_2D)
+        if(this.minFilter !== gl.LINEAR) {
+            gl.generateMipmap(gl.TEXTURE_2D)
+        }
 
         this.texture = texture
         this.dirty = false
@@ -104,9 +108,11 @@ export class WebGLTextureAtlas {
     private pages: AtlasPage[] = []
     private entries = new Map<string, { page: number; index: number; entry: { u0: number; v0: number; u1: number; v1: number } }>()
     private cachedTextures: WebGLTexture[] | null = null
+    private readonly minFilter: number
 
-    constructor(atlasSize = ATLAS_SIZE, cellSize = CELL_SIZE) {
-        this.pages.push(new AtlasPage(atlasSize, cellSize))
+    constructor(atlasSize = ATLAS_SIZE, cellSize = CELL_SIZE, minFilter: number = 0x2703) { // gl.LINEAR_MIPMAP_LINEAR
+        this.minFilter = minFilter
+        this.pages.push(new AtlasPage(atlasSize, cellSize, minFilter))
     }
 
     addTexture(key: string, source: TextureSource, cellIndex?: number): AtlasEntry {

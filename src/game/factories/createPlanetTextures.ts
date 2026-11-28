@@ -695,7 +695,7 @@ export function createEarthLikeRoughnessTexture(
 
             const cloudNoise = sampleFbm3d(sx * noiseScale * 0.5 + 15, sy * noiseScale * 0.5 + 15, sz * noiseScale * 0.5 + 15, perm, 0.35, 4)
             const normalizedCloud = (cloudNoise + 1) / 2
-            if(normalizedCloud > 0.52) {
+            if(normalizedCloud > 0.2) {
                 const cloudAlpha = Math.min(1, (normalizedCloud - 0.52) * 3)
                 roughness = lerp(roughness, 0.4, cloudAlpha * 0.5)
             }
