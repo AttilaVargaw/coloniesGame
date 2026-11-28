@@ -32,6 +32,7 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showFrameTime", label: "Show Frame Time" },
     { flag: "showClickBoxes", label: "Show Click Boxes" },
     { flag: "showAtmosphere", label: "Show Atmosphere" },
+    { flag: "showTerrainShadows", label: "Show Terran Shadows" },
 ] as const
 
 export function DebugModal() {
@@ -60,7 +61,7 @@ export function DebugModal() {
 
     return (
         <Dialog modal={false} open={open} onOpenChange={setOpen}>
-<DialogTrigger asChild>
+            <DialogTrigger asChild>
                 <Button variant="ghost" size="sm" className="text-xs">
                     <BugOff />
                     Debug
