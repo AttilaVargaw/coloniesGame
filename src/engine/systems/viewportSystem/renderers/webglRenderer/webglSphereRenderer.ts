@@ -150,7 +150,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             flatHeight.width = 1
             flatHeight.height = 1
             const flatHeightCtx = flatHeight.getContext("2d")!
-            flatHeightCtx.fillStyle = "#808080"
+            flatHeightCtx.fillStyle = "#800000"
             flatHeightCtx.fillRect(0, 0, 1, 1)
             this.heightAtlas.addTexture("__flat__", flatHeight)
         }
@@ -205,7 +205,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             flatHeight.width = 1
             flatHeight.height = 1
             const flatHeightCtx = flatHeight.getContext("2d")!
-            flatHeightCtx.fillStyle = "#808080"
+            flatHeightCtx.fillStyle = "#800000"
             flatHeightCtx.fillRect(0, 0, 1, 1)
             this.heightAtlas.addTexture("__flat__", flatHeight)
         }
@@ -353,9 +353,9 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             const normalMatrix = mat3.create()
             mat3.normalFromMat4(normalMatrix, model)
 
-            const poolOffset = this.pendingInstances.length * 43
-            if(poolOffset + 43 > this.sphereInstancePool!.length) {
-                const newSize = Math.max(this.sphereInstancePool!.length * 2, poolOffset + 43 + this.MAX_SPHERE_INSTANCES * 43)
+            const poolOffset = this.pendingInstances.length * 47
+            if(poolOffset + 47 > this.sphereInstancePool!.length) {
+                const newSize = Math.max(this.sphereInstancePool!.length * 2, poolOffset + 47 + this.MAX_SPHERE_INSTANCES * 47)
                 const newPool = new Float32Array(newSize)
                 newPool.set(this.sphereInstancePool!)
                 this.sphereInstancePool = newPool
@@ -367,10 +367,17 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             pool.set(starColor, poolOffset + 28)
             // texTransform: u0, v0, u1-u0, v1-v0 (vec4)
             pool.set([atlasEntry.u0, atlasEntry.v0, atlasEntry.u1 - atlasEntry.u0, atlasEntry.v1 - atlasEntry.v0], poolOffset + 31)
-            // emissiveCloudRotation: emitLight, cloudPage, rotation, normalPage (vec4)
-            pool.set([node.color.emitLight ? 1.0 : 0.0, cloudPage, node.texture.rotation ?? 0, normalPage], poolOffset + 35)
+            // emissiveCloudRotation: emitLight, cloudPage, rotation, unused (vec4)
+            pool.set([node.color.emitLight ? 1.0 : 0.0, cloudPage, node.texture.rotation ?? 0, 0], poolOffset + 35)
             // tilt: tiltAxis.x, tiltAxis.y, tiltAxis.z, tilt (vec4)
             pool.set([node.texture.tiltAxis?.[0] ?? 0, node.texture.tiltAxis?.[1] ?? 0, node.texture.tiltAxis?.[2] ?? 1, node.texture.tilt ?? 0], poolOffset + 39)
+            // shadowParams: planetRadius, terrainReliefScale, shadowQuality, shadowStrength (vec4)
+            // Get planet radius from transform scale (assuming uniform scale)
+            const planetRadius = scale
+            const terrainReliefScale = 0.05 // Default, could be per-planet
+            const shadowQuality = 6 // Medium quality default
+            const shadowStrength = 0.45 // Default shadow strength
+            pool.set([planetRadius, terrainReliefScale, shadowQuality, shadowStrength], poolOffset + 43)
 
             this.pendingInstances.push({
                 page: atlasEntry.page,
@@ -528,7 +535,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             this.instanceBuffer = gl.createBuffer()
         }
 
-        const instanceStride = 43 * 4
+        const instanceStride = 47 * 4
 
         let lastDayPage = -1
         let lastNightPage = -1
@@ -560,11 +567,11 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffer)
 
-            const totalFloats = instances.length * 43
-            this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_SPHERE_INSTANCES * 43)
+            const totalFloats = instances.length * 47
+            this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_SPHERE_INSTANCES * 47)
             const batch = this.sphereBatchBuffer!.subarray(0, totalFloats)
             for(let i = 0; i < instances.length; i++) {
-                batch.set(this.sphereInstancePool!.subarray(instances[i].offset, instances[i].offset + 43), i * 43)
+                batch.set(this.sphereInstancePool!.subarray(instances[i].offset, instances[i].offset + 47), i * 47)
             }
 
             const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.sphereInstanceBufferCapacity)
@@ -582,7 +589,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             setupInstancedAttrib(gl, shader.attribs.instanceLightColor, 3, 28 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceTexTransform, 4, 31 * 4, instanceStride)
             setupInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation, 4, 35 * 4, instanceStride)
-            setupInstancedAttrib(gl, shader.attribs.instanceTilt, 4, 39 * 4, instanceStride)
+            setupInstancedAttrib(gl, shader.attribs.instanceShadowParams, 4, 39 * 4, instanceStride)
+            setupInstancedAttrib(gl, shader.attribs.instanceTilt, 4, 43 * 4, instanceStride)
 
             // Update atmosphere uniforms per group (per planet)
             // Use first instance in group to get atmosphere parameters
@@ -592,6 +600,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 // In the future, we could pack atmosphere params in the sphere instance data
                 const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittance?.() ?? 1.0
                 gl.uniform1f(shader.uniforms.atmosphereTransmittance, atmosphereTransmittance)
+                
+                // Terrain shadows debug flag
+                const terrainShadowsEnabled = this.engine?.getDebugManager().debugflags.showTerrainShadows ?? false
+                gl.uniform1f(shader.uniforms.terrainShadowsEnabled, terrainShadowsEnabled ? 1.0 : 0.0)
             }
 
             lastDayPage = bindPageTexture(gl, this.atlas.getTextures(gl), dayPage, 0, shader.uniforms.texture, lastDayPage)
@@ -609,7 +621,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
 
         resetInstancedAttrib(gl, modelLoc)
         resetInstancedAttrib(gl, modelLoc + 1)
-        resetInstancedAttrib(gl, modelLoc + 2)
+resetInstancedAttrib(gl, modelLoc + 2)
         resetInstancedAttrib(gl, modelLoc + 3)
         resetInstancedAttrib(gl, normalMatrixLoc)
         resetInstancedAttrib(gl, normalMatrixLoc + 1)
@@ -618,6 +630,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         resetInstancedAttrib(gl, shader.attribs.instanceLightColor)
         resetInstancedAttrib(gl, shader.attribs.instanceTexTransform)
         resetInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation)
+        resetInstancedAttrib(gl, shader.attribs.instanceShadowParams)
         resetInstancedAttrib(gl, shader.attribs.instanceTilt)
         gl.disableVertexAttribArray(shader.attribs.position)
         gl.disableVertexAttribArray(shader.attribs.normal)
@@ -866,14 +879,14 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         flatHeight.width = 1
         flatHeight.height = 1
         const flatHeightCtx = flatHeight.getContext("2d")!
-        flatHeightCtx.fillStyle = "#808080"
+        flatHeightCtx.fillStyle = "#800000"
         flatHeightCtx.fillRect(0, 0, 1, 1)
         this.heightAtlas.addTexture("__flat__", flatHeight)
 
         this.initBuffers()
 
-        this.sphereInstancePool = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
-        this.sphereBatchBuffer = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
+        this.sphereInstancePool = new Float32Array(this.MAX_SPHERE_INSTANCES * 47)
+        this.sphereBatchBuffer = new Float32Array(this.MAX_SPHERE_INSTANCES * 47)
     }
 
     private initBuffers() {

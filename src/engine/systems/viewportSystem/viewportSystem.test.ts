@@ -199,7 +199,7 @@ describe("canvas drawing functions", () => {
     })
 
     it("drawStarfield draws without throwing", () => {
-        expect(() => drawStarfield(ctx, camera)).not.toThrow()
+        expect(() => drawStarfield(ctx, camera, 0)).not.toThrow()
     })
 
     it("drawNebulas draws without throwing", () => {
