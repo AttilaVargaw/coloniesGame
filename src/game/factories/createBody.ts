@@ -268,7 +268,7 @@ function atmosphereForArchetype(
     color: string,
     radius: number
 ): { thickness: number; skyColor: string; rayleigh: number; scaleHeight: number } | undefined {
-    const thickness = gasGiants.has(archetype) ? radius * 0.025 : radius * 0.012
+    const thickness = gasGiants.has(archetype) ? radius * 0.025 : radius * 0.04
     const scaleHeight = thickness * 0.25
 
     switch(archetype) {

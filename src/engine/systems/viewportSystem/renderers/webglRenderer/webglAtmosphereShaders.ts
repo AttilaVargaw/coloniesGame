@@ -187,14 +187,15 @@ float computeLightTransmittance(
 }
 
 // Ray march through atmosphere to calculate integrated optical depth and scattering
-// Returns (transmission, scatteredRadiance)
+// Returns (transmission, scatteredRadiance, solarVisibility, totalDensity)
 void integrateAtmosphere(
     vec3 rayOrigin, vec3 rayDir, vec3 planetCenter,
     float planetRadius, float thickness, float scaleHeight,
     float rayleigh, float mieStrength, float mieAnisotropy,
     vec3 vLightDir, vec3 vLightColor, vec3 vSkyColor,
     int viewSamples, int lightSamples,
-    out float transmission, out vec3 scatteredRadiance
+    out float transmission, out vec3 scatteredRadiance,
+    out float solarVisibility, out float totalDensity
 ) {
     float outerRadius = planetRadius + thickness;
     
@@ -202,6 +203,8 @@ void integrateAtmosphere(
     if(!intersectSphere(rayOrigin - planetCenter, rayDir, outerRadius, tNear, tFar)) {
         transmission = 1.0;
         scatteredRadiance = vec3(0.0);
+        solarVisibility = 0.0;
+        totalDensity = 0.0;
         return;
     }
     
@@ -219,6 +222,8 @@ void integrateAtmosphere(
     if(viewLength <= 0.0) {
         transmission = 1.0;
         scatteredRadiance = vec3(0.0);
+        solarVisibility = 0.0;
+        totalDensity = 0.0;
         return;
     }
     
@@ -235,6 +240,10 @@ void integrateAtmosphere(
     float viewOpticalDepthR = 0.0;
     float viewOpticalDepthM = 0.0;
     vec3 totalScattered = vec3(0.0);
+    
+    // Solar visibility accumulation (for day/night illumination)
+    float solarVisAccum = 0.0;
+    float densityAccum = 0.0;
     
     // View ray integration
     for(int i = 0; i < viewSamples; i++) {
@@ -258,6 +267,10 @@ void integrateAtmosphere(
             planetRadius, thickness, scaleHeight,
             rayleigh, mieStrength, lightSamples
         );
+        
+        // Accumulate solar visibility for day/night factor
+        solarVisAccum += density * T_light;
+        densityAccum += density;
         
         // Apply sunset tint based on light path optical depth
         // sunsetFactor increases as light travels through more atmosphere
@@ -284,6 +297,10 @@ void integrateAtmosphere(
     // Final transmission from camera to fragment
     transmission = exp(-viewOpticalDepthR - viewOpticalDepthM);
     scatteredRadiance = totalScattered;
+    
+    // Output solar visibility for illumination
+    solarVisibility = densityAccum > 1e-5 ? clamp(solarVisAccum / densityAccum, 0.0, 1.0) : 0.0;
+    totalDensity = densityAccum;
 }
 
 void main() {
@@ -296,6 +313,19 @@ void main() {
     float rayleigh = vAtmosParams.z;
     float scaleHeight = vAtmosParams.w;
 
+    // Early exit for invalid parameters
+    if(thickness <= 0.0 || planetRadius <= 0.0 || rayleigh < 0.0) {
+        discard;
+    }
+
+    // Clamp scale height to safe range
+    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
+    sh = max(sh, thickness * 0.01);
+
+    // Clamp Mie anisotropy to safe range
+    float mieAnisotropy = clamp(vMieParams.y, -0.99, 0.99);
+    float mieStrength = max(vMieParams.x, 0.0);
+
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
     
@@ -305,16 +335,16 @@ void main() {
     float altitude = r - planetRadius;
     altitude = clamp(altitude, 0.0, thickness);
 
-    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
     float density = atmosphereDensity(altitude, sh);
 
     // Calculate view direction from camera to fragment
     vec3 camToFrag = vWorldPos - uCameraPosition;
     float camDist = length(camToFrag);
     
-    // Handle camera inside atmosphere (avoid division by zero)
+    // Handle camera inside atmosphere/planet (avoid division by zero)
     vec3 viewRayDir = camDist > 0.001 ? camToFrag / camDist : -viewDir;
     bool cameraInside = camDist < planetRadius + thickness;
+    bool cameraInsidePlanet = camDist < planetRadius;
 
     // Quality settings based on uniform
     // 0=low (4 view, 2 light), 1=medium (8 view, 4 light), 2=high (16 view, 8 light), 3=ultra (24 view, 12 light)
@@ -337,12 +367,14 @@ void main() {
     // Integrate along view ray
     float transmission;
     vec3 scatteredRadiance;
+    float solarVisibility;
+    float totalDensity;
     integrateAtmosphere(
         uCameraPosition, viewRayDir, vPlanetCenter,
         planetRadius, thickness, sh,
-        rayleigh, vMieParams.x, vMieParams.y, vLightDir, vLightColor, vSkyColor,
+        rayleigh, mieStrength, mieAnisotropy, vLightDir, vLightColor, vSkyColor,
         viewSamples, lightSamples,
-        transmission, scatteredRadiance
+        transmission, scatteredRadiance, solarVisibility, totalDensity
     );
 
     // If ray doesn't hit atmosphere, discard
@@ -350,11 +382,10 @@ void main() {
         discard;
     }
 
-    // Day/night based on light transmittance (not surface normal)
-    // The integration calculates T_light per sample; use final transmission as proxy
-    // transmission = T_view, so night side has transmission ~ 1 (no scattering)
-    // Day side has transmission < 1
-    float dayFactor = mix(0.05, 1.0, pow(1.0 - transmission, 0.4));
+    // Day/night based on solar visibility (not camera transmission)
+    // solarVisibility is the density-weighted average of light transmittance
+    // along the view ray. This correctly represents atmospheric illumination.
+    float dayFactor = solarVisibility;
 
     // Sunset coloring is already applied in integrateAtmosphere via T_light
     // No need for additional sunset tinting here
@@ -372,23 +403,25 @@ void main() {
     // Multiple scattering approximation: add a subtle ambient term
     // This simulates light that has scattered multiple times in the atmosphere
     // Use the per-planet multipleScatterStrength parameter
-    float multipleScatterFactor = vMieParams.z * (1.0 - transmission) * dayFactor;
+    // Use solarVisibility instead of camera transmission for correct illumination
+    float multipleScatterFactor = vMieParams.z * solarVisibility * dayFactor;
     vec3 multipleScattered = vSkyColor * multipleScatterFactor * limbBrightening;
     
     // Use per-planet Mie anisotropy
-    float g = vMieParams.y;
+    float g = mieAnisotropy;
     
     // Rim glow at atmosphere edge (subtle)
+    // Controlled by solar visibility to avoid night-side artifacts
     float rim = pow(1.0 - limbAngle, 3.0) * 0.25;
     vec3 color = scattered + multipleScattered + vSkyColor * rim * 0.15 * dayFactor;
 
-    // Premultiplied alpha: alpha = 1 - T_view (atmosphere opacity)
+    // Atmosphere opacity (not premultiplied)
     // This gives correct compositing: L_final = L_scatter + T_view * L_background
     float alpha = clamp(1.0 - transmission, 0.0, 1.0);
 
-    // Output premultiplied linear HDR - let the main pipeline handle tone mapping
-    // The RGB is already multiplied by alpha
-    fragColor = vec4(color * alpha, alpha);
+    // Output non-premultiplied linear HDR - let the main pipeline handle tone mapping
+    // The RGB is NOT multiplied by alpha (fix: was double-multiplying)
+    fragColor = vec4(color, alpha);
 }`;
 
 

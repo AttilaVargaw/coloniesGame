@@ -179,8 +179,8 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         setupInstancedAttrib(gl, this.shader.attribs.instancePlanetCenter, 3, 42 * 4, instanceStride)
 
         gl.enable(gl.BLEND)
-        // Premultiplied alpha blend: RGB is already multiplied by alpha
-        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+        // Standard alpha blend: RGB is NOT premultiplied (fixed in shader)
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
         gl.enable(gl.DEPTH_TEST)
         gl.depthMask(false)
 
