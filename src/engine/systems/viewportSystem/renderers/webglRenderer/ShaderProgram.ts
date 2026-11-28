@@ -23,9 +23,13 @@ export interface ShaderProgramUniforms {
     roughness: WebGLUniformLocation | null;
     cloudTexture: WebGLUniformLocation | null;
     normalMap: WebGLUniformLocation | null;
+    heightMap: WebGLUniformLocation | null;
     tintColor: WebGLUniformLocation | null;
     tintAlpha: WebGLUniformLocation | null;
-    hdrMode: WebGLUniformLocation | null;
+    atmosphereTransmittance: WebGLUniformLocation | null;
+    terrainShadowsEnabled: WebGLUniformLocation | null;
+    terminatorDiagnostic: WebGLUniformLocation | null;
+    showNormalMap: WebGLUniformLocation | null;
     [key: string]: WebGLUniformLocation | null;
 }
 

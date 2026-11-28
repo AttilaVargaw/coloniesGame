@@ -363,12 +363,8 @@ uniform float uAtmosphereTransmittance; // Atmospheric transmission (T_view) fro
 uniform float uTerrainShadowsEnabled; // 0 = disabled, 1 = enabled (debug flag)
 uniform float uTerminatorDiagnostic; // 0 = disabled, 1 = show NdotL grayscale diagnostic
 uniform float uShowNormalMap; // 0 = disabled, 1 = enabled (debug flag)
-uniform float uShowPostProcessing; // 0 = disabled, 1 = enabled (debug flag)
-uniform float uShowStarGlow; // 0 = disabled, 1 = enabled (debug flag)
 
 layout(location = 0) out vec4 fragColor;
-
-${ACES_FILM_FUNCTION}
 
 // Cotangent frame for consistent tangent-space normal mapping
 // Uses world position for derivatives to avoid view-dependent tangent frames
@@ -584,7 +580,7 @@ float calculateTerrainShadow(
     // Step distance proportional to planet radius
     float stepDistance = radius * 0.01;
     
-    for(int i = 1; i <= shadowQuality; i++) {
+    for(int i = 1; i <= quality; i++) {
         float distance = float(i) * stepDistance;
         
         // March in local UV space
@@ -592,13 +588,18 @@ float calculateTerrainShadow(
         
         // Robust pole reflection: handle multiple crossings
         // Latitude wraps between 0 and 1, reflecting at poles with half-turn in longitude
-        while(sampleLocalUV.y < 0.0) {
+        // Bounded iteration: at most 2 reflections per pole crossing
+        int poleIter = 0;
+        while(sampleLocalUV.y < 0.0 && poleIter < 4) {
             sampleLocalUV.y = -sampleLocalUV.y;
             sampleLocalUV.x = fract(sampleLocalUV.x + 0.5);
+            poleIter++;
         }
-        while(sampleLocalUV.y > 1.0) {
+        poleIter = 0;
+        while(sampleLocalUV.y > 1.0 && poleIter < 4) {
             sampleLocalUV.y = 2.0 - sampleLocalUV.y;
             sampleLocalUV.x = fract(sampleLocalUV.x + 0.5);
+            poleIter++;
         }
         
         // Wrap longitude (normal case)
@@ -669,6 +670,7 @@ float specularAntiAliasing(float roughness, vec3 geometricNormal) {
 
 void main() {
     vec3 geometricNormal = normalize(vNormal);
+    vec3 lightDir = normalize(vLightDir);
     float u = 0.5 + atan(geometricNormal.z, geometricNormal.x) * 0.15915494309; // 1/(2*PI)
     float v = 0.5 + asin(geometricNormal.y) * 0.31830988618; // 1/PI
     float spunU = fract(u - vRotationAngle * 0.15915494309); // 1/(2*PI)
@@ -681,7 +683,7 @@ void main() {
     vec2 texCoord = localUV + vTexOffset;
 
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
-    float NdotL = dot(geometricNormal, vLightDir);
+    float NdotL = dot(geometricNormal, lightDir);
 
     // Shared terminator constants
     const float TERMINATOR_WIDTH = 0.10;
@@ -723,43 +725,32 @@ void main() {
         vec3 color = dayColor;
         
         // Star intrinsic glow effects (limb glow, core glow, HDR scaling)
-        // Controlled by debug flag
-        if(uShowStarGlow > 0.5) {
-            // Soft limb glow for stars (atmosphere/prominence extending beyond the disk)
-            vec2 localUV = (texCoord - vTexOffset) * (2.0 / vTexScale) - 1.0; // [-1,1] range
-            float dist = length(localUV);
-            
-            // Limb glow: atmospheric glow at the EDGE of the stellar disk (dist -> 1)
-            // smoothstep(0.85, 1.0, dist): 0 at dist<=0.85, 1 at dist>=1.0
-            float limbGlow = smoothstep(0.85, 1.0, dist);
-            
-            // Chromatic limb glow - slightly different intensity per channel (warm tint)
-            vec3 limbColor = vec3(1.0, 0.9, 0.7) * limbGlow * 0.6;
-            color *= 1.0 + limbColor;
-            
-            // Core brightening for stars: bright center (dist -> 0)
-            // smoothstep(0.0, 0.15, dist): 0 at dist<=0.0, 1 at dist>=0.15
-            // So 1.0 - that = 1 at dist=0, 0 at dist>=0.15
-            float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
-            color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
-            
-            // Stars are brighter than planets: scale into HDR range so the
-            // brightest core exceeds 1.0 and blooms, but keep most of the
-            // disk below ~1.0 so ACES tone mapping preserves surface detail
-            // (granulation + sunspots) instead of crushing it to white.
-            color *= 4.0;
-        }
+        // Soft limb glow for stars (atmosphere/prominence extending beyond the disk)
+        vec2 localUV = (texCoord - vTexOffset) * (2.0 / vTexScale) - 1.0; // [-1,1] range
+        float dist = length(localUV);
         
-        // Post-processing flag: if disabled, output raw linear color
-        if(uShowPostProcessing <= 0.5) {
-            // Output raw linear color
-        }
+        // Limb glow: atmospheric glow at the EDGE of the stellar disk (dist -> 1)
+        // smoothstep(0.85, 1.0, dist): 0 at dist<=0.85, 1 at dist>=1.0
+        float limbGlow = smoothstep(0.85, 1.0, dist);
+        
+        // Chromatic limb glow - slightly different intensity per channel (warm tint)
+        vec3 limbColor = vec3(1.0, 0.9, 0.7) * limbGlow * 0.6;
+        color *= 1.0 + limbColor;
+        
+        // Core brightening for stars: bright center (dist -> 0)
+        // smoothstep(0.0, 0.15, dist): 0 at dist<=0.0, 1 at dist>=0.15
+        // So 1.0 - that = 1 at dist=0, 0 at dist>=0.15
+        float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
+        color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
+        
+        // Stars are brighter than planets: scale into HDR range so the
+        // brightest core exceeds 1.0 and blooms, but keep most of the
+        // disk below ~1.0 so ACES tone mapping preserves surface detail
+        // (granulation + sunspots) instead of crushing it to white.
+        color *= 4.0;
         
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);
 } else {
-        // Sample height map for terrain shadowing (only needed for planets, not stars)
-        vec4 heightMapSample = texture(uHeightMap, texCoord);
-        
         float diff = max(0.0, NdotL);
         float VdotN = max(dot(viewDir, geometricNormal), 0.0);
         
@@ -773,24 +764,26 @@ void main() {
         // Adds variance to roughness based on normal frequency to prevent highlight flickering
         float roughnessAA = specularAntiAliasing(roughnessClamped, geometricNormal);
         
-        // Protected half-vector calculation: guard against zero-length when light and view are opposite
-        vec3 halfVecSum = vLightDir + viewDir;
-        float halfVecLen = length(halfVecSum);
-        vec3 halfVec = halfVecLen > 1e-4 ? halfVecSum / halfVecLen : vec3(0.0, 0.0, 1.0);
-        
         vec3 specNormal = geometricNormal;
-        float NdotH = max(dot(specNormal, halfVec), 0.0);
-        float VdotH = max(dot(viewDir, halfVec), 0.0);
-        
-        // Specular with Fresnel - F0 is constant for dielectric (0.03), not roughness-dependent
-        // For metallic surfaces, a separate metallic map would be needed
         float F0 = 0.03;
-        float fresnel = fresnelSchlick(VdotH, F0);
-        float spec = specularBlinnPhong(NdotH, roughnessAA) * fresnel;
+        
+        // Protected half-vector calculation: guard against zero-length when light and view are opposite
+        vec3 halfVecSum = lightDir + viewDir;
+        float halfVecLen = length(halfVecSum);
+        
+        // Compute specular only when half-vector is valid
+        float spec = 0.0;
+        if (halfVecLen > 1e-4) {
+            vec3 halfVec = halfVecSum / halfVecLen;
+            float NdotH = max(dot(specNormal, halfVec), 0.0);
+            float VdotH = max(dot(viewDir, halfVec), 0.0);
+            float fresnel = fresnelSchlick(VdotH, F0);
+            spec = specularBlinnPhong(NdotH, roughnessAA) * fresnel;
+        }
         
         // Specular color (tinted by light color for colored stars)
-        // Only apply specular on lit hemisphere (mask with diff for geometric terminator)
-        vec3 specular = vLightColor * spec * (1.0 - roughnessClamped) * diff;
+        // Do NOT mask with diff here - daylightFade will handle terminator softening
+        vec3 specular = vLightColor * spec * (1.0 - roughnessClamped);
 
 // Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
         // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
@@ -824,12 +817,12 @@ void main() {
             // Sample height map only if shadows are needed
             vec4 heightMapSample = texture(uHeightMap, texCoord);
             
-            terrainShadow = calculateTerrainShadow(geometricNormal, vLightDir, heightMapSample, localUV, vTexScale, vTexOffset, planetRadius, terrainReliefScale, shadowQuality);
+            terrainShadow = calculateTerrainShadow(geometricNormal, lightDir, heightMapSample, localUV, vTexScale, vTexOffset, planetRadius, terrainReliefScale, shadowQuality);
         }
         
         // Energy-conserving diffuse using MAPPED normal for surface detail
         // This allows normal maps to affect diffuse shading (bumpy surface catches light differently)
-        float diffuse = diffuseLambert(max(dot(normal, vLightDir), 0.0));
+        float diffuse = diffuseLambert(max(dot(normal, lightDir), 0.0));
         
         // Apply terrain shadow to direct diffuse (but not ambient)
         // Mix with full lighting based on shadow strength
@@ -884,21 +877,6 @@ void main() {
         // Add emissive city lights (before tone mapping for HDR/bloom)
         color += cityEmission;
         
-        // Subsurface scattering / atmospheric twilight approximation
-        // Real twilight extends smoothly into night side, peaking slightly on day side
-        // Not a bright ring at the exact terminator
-        if(NdotL > -TERMINATOR_WIDTH * 2.0) {
-            // Smooth transition from day to night, centered slightly on day side
-            // Peak at NdotL ≈ 0.02 (slightly lit), falloff into night
-            float twilightCenter = 0.02;
-            float twilightWidth = TERMINATOR_WIDTH * 1.5;
-            float twilight = smoothstep(twilightCenter - twilightWidth, twilightCenter + twilightWidth, NdotL);
-            // Invert for twilight contribution (max on night side near terminator)
-            float twilightFactor = 1.0 - twilight;
-            // Much more subtle - atmospheric scattering, not direct light
-            color += vLightColor * twilightFactor * 0.03 * (1.0 + NdotL) * 0.5;
-        }
-        
         if(vCloudPage > -0.5) {
             float cloudAlpha = texture(uCloudTexture, texCoord).a;
             
@@ -952,14 +930,6 @@ void main() {
             );
             
             color = mix(color, cloudColor, cloudBlend);
-        }
-        
-        // Post-processing flag: if disabled, output raw linear color
-        if(uShowPostProcessing <= 0.5) {
-            // Output raw linear color
-        } else {
-            // HDR mode: output LINEAR color (no tone mapping, no gamma)
-            // Tone mapping will be applied in the post-process pass
         }
 
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);

@@ -43,7 +43,6 @@ export const DEBUG_FLAGS = {
     showTerminatorDiagnostic: false,
     showNormalMap: true,
     showPostProcessing: true,
-    showStarGlow: true,
 }
 
 export class DebugManager {

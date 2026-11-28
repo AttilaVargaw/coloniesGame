@@ -604,14 +604,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 // Normal map debug flag
                 const showNormalMap = this.engine?.getDebugManager().debugflags.showNormalMap ?? true
                 gl.uniform1f(shader.uniforms.showNormalMap, showNormalMap ? 1.0 : 0.0)
-                
-                // Post-processing debug flag
-                const showPostProcessing = this.engine?.getDebugManager().debugflags.showPostProcessing ?? true
-                gl.uniform1f(shader.uniforms.showPostProcessing, showPostProcessing ? 1.0 : 0.0)
-                
-                // Star intrinsic glow debug flag
-                const showStarGlow = this.engine?.getDebugManager().debugflags.showStarGlow ?? true
-                gl.uniform1f(shader.uniforms.showStarGlow, showStarGlow ? 1.0 : 0.0)
             }
 
             lastDayPage = bindPageTexture(gl, this.atlas.getTextures(gl), dayPage, 0, shader.uniforms.texture, lastDayPage)

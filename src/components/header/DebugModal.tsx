@@ -35,7 +35,6 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showTerminatorDiagnostic", label: "Show Terminator" },
     { flag: "showNormalMap", label: "Show Normal Map" },
     { flag: "showPostProcessing", label: "Show Post Processing" },
-    { flag: "showStarGlow", label: "Show Star Glow" },
 ] as const
 
 export function DebugModal() {
