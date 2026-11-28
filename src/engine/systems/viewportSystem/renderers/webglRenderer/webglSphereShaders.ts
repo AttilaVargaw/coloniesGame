@@ -785,7 +785,7 @@ void main() {
         // Do NOT mask with diff here - daylightFade will handle terminator softening
         vec3 specular = vLightColor * spec * (1.0 - roughnessClamped);
 
-// Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
+        // Water/ocean enhancement: stronger glint on smooth surfaces (low roughness)
         // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
         // For water (roughness ~ 0), we want STRONG glint -> 1.0 - smoothstep(0.0, 0.1, roughness)
         float waterGlint = 1.0 - smoothstep(0.0, 0.1, roughnessClamped); // 1.0 at roughness=0, 0.0 at roughness>=0.1

@@ -307,9 +307,14 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     private _cachedSkyColor = [1.0, 1.0, 1.0]
     private _cachedHeight = 0.0
     private _skyColorByEntity = new Map<string, [number, number, number]>()
+    private _transmittanceByEntity = new Map<string, number>()
 
     getAtmosphereTransmittance(): number {
         return this._cachedTransmittance
+    }
+
+    getAtmosphereTransmittanceForEntity(entityId: string): number {
+        return this._transmittanceByEntity.get(entityId) ?? 1.0
     }
 
     getSkyColor(): [number, number, number] {
@@ -326,6 +331,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
     // Update cached atmosphere properties for surface integration
     updateSurfaceIntegrationCache(): void {
+        this._transmittanceByEntity.clear()
         if(!this.pendingInstances.length) {
             this._cachedTransmittance = 1.0
             this._cachedSkyColor = [1.0, 1.0, 1.0]
@@ -334,7 +340,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             return
         }
 
-        // Store skyColor per entity
+        // Store skyColor and transmittance per entity
         this._skyColorByEntity.clear()
         for(const instance of this.pendingInstances) {
             const offset = instance.offset
@@ -342,27 +348,29 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             const entityId = instance.entityId
             const skyColor = [pool[offset + 35], pool[offset + 36], pool[offset + 37]] as [number, number, number]
             this._skyColorByEntity.set(entityId, skyColor)
+            
+            // Compute per-entity transmittance
+            // Atmosphere params: thickness, planetRadius, rayleigh, scaleHeight at offset 31
+            const thickness = pool[offset + 31]
+            const scaleHeight = pool[offset + 34] || thickness * 0.35
+            const rayleigh = pool[offset + 33] || 1.0
+            const verticalOpticalDepth = (thickness / scaleHeight) * rayleigh
+            const transmittance = Math.exp(-verticalOpticalDepth)
+            this._transmittanceByEntity.set(entityId, transmittance)
         }
 
-        // Average transmittance across all atmosphere instances
+        // Average transmittance across all atmosphere instances (for backward compat)
         // For simplicity, use the first instance
         const firstInstance = this.pendingInstances[0]
         if(firstInstance) {
             const offset = firstInstance.offset
             const pool = this.sphereInstancePool!
-            // Atmosphere params: thickness, planetRadius, rayleigh, scaleHeight at offset 31
             const thickness = pool[offset + 31]
             const scaleHeight = pool[offset + 34] || thickness * 0.35
             const rayleigh = pool[offset + 33] || 1.0
-            // Sky color at offset 35
             this._cachedSkyColor = [pool[offset + 35], pool[offset + 36], pool[offset + 37]]
-            // Atmosphere height (scale height for fog)
             this._cachedHeight = scaleHeight
-            // Estimate transmittance: vertical optical depth = thickness/scaleHeight * rayleigh
-            // For Earth-like: optical depth ~0.3, transmittance ~0.74
-            // Use rayleigh parameter as optical depth scale
             const verticalOpticalDepth = (thickness / scaleHeight) * rayleigh
-            // Transmittance for vertical path
             this._cachedTransmittance = Math.exp(-verticalOpticalDepth)
         }
     }

@@ -587,10 +587,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             // Update atmosphere uniforms per group (per planet)
             // Use first instance in group to get atmosphere parameters
             if(instances.length > 0) {
-                // We need to find the corresponding atmosphere instance
-                // For now, use the atmosphere renderer's cached values
-                // In the future, we could pack atmosphere params in the sphere instance data
-                const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittance?.() ?? 1.0
+                const entityId = instances[0].entityId
+                const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittanceForEntity?.(entityId) ?? 1.0
                 gl.uniform1f(shader.uniforms.atmosphereTransmittance, atmosphereTransmittance)
                 
                 // Terrain shadows debug flag
