@@ -364,6 +364,7 @@ uniform float uTerrainShadowsEnabled; // 0 = disabled, 1 = enabled (debug flag)
 uniform float uTerminatorDiagnostic; // 0 = disabled, 1 = show NdotL grayscale diagnostic
 uniform float uShowNormalMap; // 0 = disabled, 1 = enabled (debug flag)
 uniform float uShowPostProcessing; // 0 = disabled, 1 = enabled (debug flag)
+uniform float uShowStarGlow; // 0 = disabled, 1 = enabled (debug flag)
 
 layout(location = 0) out vec4 fragColor;
 
@@ -720,30 +721,34 @@ void main() {
 
     if(vEmissive > 0.5) {
         vec3 color = dayColor;
-        // Soft limb glow for stars (atmosphere/prominence extending beyond the disk)
-        vec2 localUV = (texCoord - vTexOffset) * (2.0 / vTexScale) - 1.0; // [-1,1] range
-        float dist = length(localUV);
         
-        // Limb glow: atmospheric glow at the EDGE of the stellar disk (dist -> 1)
-        // smoothstep(0.85, 1.0, dist): 0 at dist<=0.85, 1 at dist>=1.0
-        float limbGlow = smoothstep(0.85, 1.0, dist);
-        
-        // Chromatic limb glow - slightly different intensity per channel (warm tint)
-        vec3 limbColor = vec3(1.0, 0.9, 0.7) * limbGlow * 0.6;
-        color *= 1.0 + limbColor;
-        
-        // Core brightening for stars: bright center (dist -> 0)
-        // smoothstep(0.0, 0.15, dist): 0 at dist<=0.0, 1 at dist>=0.15
-        // So 1.0 - that = 1 at dist=0, 0 at dist>=0.15
-        float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
-        color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
-        
-        // Always output linear HDR - tone mapping happens in post-process
-        // Stars are brighter than planets: scale into HDR range so the
-        // brightest core exceeds 1.0 and blooms, but keep most of the
-        // disk below ~1.0 so ACES tone mapping preserves surface detail
-        // (granulation + sunspots) instead of crushing it to white.
-        color *= 4.0;
+        // Star intrinsic glow effects (limb glow, core glow, HDR scaling)
+        // Controlled by debug flag
+        if(uShowStarGlow > 0.5) {
+            // Soft limb glow for stars (atmosphere/prominence extending beyond the disk)
+            vec2 localUV = (texCoord - vTexOffset) * (2.0 / vTexScale) - 1.0; // [-1,1] range
+            float dist = length(localUV);
+            
+            // Limb glow: atmospheric glow at the EDGE of the stellar disk (dist -> 1)
+            // smoothstep(0.85, 1.0, dist): 0 at dist<=0.85, 1 at dist>=1.0
+            float limbGlow = smoothstep(0.85, 1.0, dist);
+            
+            // Chromatic limb glow - slightly different intensity per channel (warm tint)
+            vec3 limbColor = vec3(1.0, 0.9, 0.7) * limbGlow * 0.6;
+            color *= 1.0 + limbColor;
+            
+            // Core brightening for stars: bright center (dist -> 0)
+            // smoothstep(0.0, 0.15, dist): 0 at dist<=0.0, 1 at dist>=0.15
+            // So 1.0 - that = 1 at dist=0, 0 at dist>=0.15
+            float coreGlow = 1.0 - smoothstep(0.0, 0.15, dist);
+            color += vec3(1.0, 0.95, 0.8) * coreGlow * 0.5;
+            
+            // Stars are brighter than planets: scale into HDR range so the
+            // brightest core exceeds 1.0 and blooms, but keep most of the
+            // disk below ~1.0 so ACES tone mapping preserves surface detail
+            // (granulation + sunspots) instead of crushing it to white.
+            color *= 4.0;
+        }
         
         // Post-processing flag: if disabled, output raw linear color
         if(uShowPostProcessing <= 0.5) {

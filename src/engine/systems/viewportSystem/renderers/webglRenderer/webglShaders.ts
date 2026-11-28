@@ -42,5 +42,6 @@ export function createShaderProgram(gl: WebGL2RenderingContext): ShaderProgram {
         ["terminatorDiagnostic", "uTerminatorDiagnostic"],
         ["showNormalMap", "uShowNormalMap"],
         ["showPostProcessing", "uShowPostProcessing"],
+        ["showStarGlow", "uShowStarGlow"],
     ])
 }

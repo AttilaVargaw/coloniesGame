@@ -111,6 +111,9 @@ export class WebglRenderManager {
             this.atmosphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
         }
 
+        // Check bloom debug flag
+        const showBloom = this.engine?.getDebugManager().debugflags.showBloom ?? true
+
         // Bind HDR framebuffer and clear
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
@@ -128,13 +131,13 @@ export class WebglRenderManager {
         this.atmosphereRenderer.drawNodes()
         this.diskRenderer.drawNodes()
 
-        // Run bloom extraction and blur
-        const bloomTexture = this.sphereRenderer.getBloomResultTexture()
+        // Run bloom extraction and blur (if enabled)
+        const bloomTexture = showBloom ? this.sphereRenderer.getBloomResultTexture() : null
 
-        // Tone map pass (includes bloom composition)
+        // Tone map pass (includes bloom composition if enabled)
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-        this.toneMapPass(gl, bloomTexture)
+        this.toneMapPass(gl, bloomTexture, showBloom)
 
         const { cssHeight, cssWidth } = this.viewport.camera!
 
@@ -208,7 +211,7 @@ export class WebglRenderManager {
         return true
     }
 
-    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null): void {
+    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null, showBloom: boolean): void {
         if(!this.toneMapBloomShader || !this.hdrTexture || !this.toneMapQuadBuffer || !this.toneMapQuadIndexBuffer) {
             return
         }
@@ -233,7 +236,7 @@ export class WebglRenderManager {
         gl.uniform1i(this.toneMapBloomShader.uniforms.hdrTexture, 0)
         gl.uniform1i(this.toneMapBloomShader.uniforms.bloomTexture, 1)
         gl.uniform1f(this.toneMapBloomShader.uniforms.exposure, 1.15)
-        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, 1.25)
+        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, showBloom ? 1.25 : 0.0)
 
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)

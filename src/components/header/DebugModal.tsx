@@ -22,6 +22,7 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showCameraGizmo", label: "Show Camera Gizmo" },
     { flag: "showFpsCounter", label: "Show FPS Counter" },
     { flag: "showCameraTarget", label: "Show Camera Target" },
+    { flag: "showBloom", label: "Show Bloom" },
     { flag: "showColorGrading", label: "Show Color Grading" },
     { flag: "showVignette", label: "Show Vignette" },
     { flag: "showContrastSaturation", label: "Show Contrast Saturation" },
@@ -34,6 +35,7 @@ const debugFlags: { flag: DebugFlag; label: string }[] = [
     { flag: "showTerminatorDiagnostic", label: "Show Terminator" },
     { flag: "showNormalMap", label: "Show Normal Map" },
     { flag: "showPostProcessing", label: "Show Post Processing" },
+    { flag: "showStarGlow", label: "Show Star Glow" },
 ] as const
 
 export function DebugModal() {

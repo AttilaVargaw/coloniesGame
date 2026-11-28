@@ -30,6 +30,7 @@ export const DEBUG_FLAGS = {
     showCameraGizmo: true,
     showFpsCounter: true,
     showCameraTarget: false,
+    showBloom: true,
     showColorGrading: false,
     showVignette: false,
     showContrastSaturation: false,
@@ -42,6 +43,7 @@ export const DEBUG_FLAGS = {
     showTerminatorDiagnostic: false,
     showNormalMap: true,
     showPostProcessing: true,
+    showStarGlow: true,
 }
 
 export class DebugManager {
