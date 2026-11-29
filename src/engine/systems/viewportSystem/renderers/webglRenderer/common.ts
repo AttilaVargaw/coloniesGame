@@ -1,1 +1,1 @@
-export const PI = "#define PI 3.14159265359"
+export const PI = `#define PI ${Math.PI}`
