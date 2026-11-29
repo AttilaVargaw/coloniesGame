@@ -84,24 +84,24 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private _blackCanvas: HTMLCanvasElement | undefined
     private _midGrayCanvas: HTMLCanvasElement | undefined
     private _lastShowCheckerPattern = false
-    private bloomFramebuffer: WebGLFramebuffer | null = null
-    private bloomTexture: WebGLTexture | null = null
-    private extractBloomShader: ShaderProgram | null = null
-    private bloomWidth = 0
-    private bloomHeight = 0
-    private blurFramebufferA: WebGLFramebuffer | null = null
-    private blurTextureA: WebGLTexture | null = null
-    private blurFramebufferB: WebGLFramebuffer | null = null
-    private blurTextureB: WebGLTexture | null = null
-    private blurShader: ShaderProgram<BlurAttribs, BlurUniforms> | null = null
-    private quadVao: WebGLBuffer | null = null
-    private quadIndexBuffer: WebGLBuffer | null = null
-    private quadIndexCount = 0
-    private hdrFramebuffer: WebGLFramebuffer | null = null
-    private hdrTexture: WebGLTexture | null = null
+    private bloomResultTexture: WebGLTexture | null = null
+    public bloomFramebuffer: WebGLFramebuffer | null = null
+    public bloomTexture: WebGLTexture | null = null
+    public extractBloomShader: ShaderProgram | null = null
+    public bloomWidth = 0
+    public bloomHeight = 0
+    public blurFramebufferA: WebGLFramebuffer | null = null
+    public blurTextureA: WebGLTexture | null = null
+    public blurFramebufferB: WebGLFramebuffer | null = null
+    public blurTextureB: WebGLTexture | null = null
+    public blurShader: ShaderProgram<BlurAttribs, BlurUniforms> | null = null
+    public quadVao: WebGLBuffer | null = null
+    public quadIndexBuffer: WebGLBuffer | null = null
+    public quadIndexCount = 0
+    public hdrFramebuffer: WebGLFramebuffer | null = null
+    public hdrTexture: WebGLTexture | null = null
     // Reference to atmosphere renderer for surface-atmosphere integration
     public atmosphereRenderer: WebGLAtmosphereRenderer | null = null
-    private bloomResultTexture: WebGLTexture | null = null
     private view = mat4.create()
     private projection = mat4.create()
     private static readonly MAX_BLOOM_DIMENSION = 1024
@@ -429,7 +429,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         const sortedGroups = sortGroupsByDepth(this.groupsMap)
 
         this.renderPass(gl, this.shader, this.hdrFramebuffer, gl.canvas.width, gl.canvas.height, sortedGroups, camera)
-        this.renderGpuBloom(gl)
     }
     protected getCullMargin(node: WebGLSphereNode): number {
         return node.radius.radius
@@ -449,7 +448,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         this.hdrTexture = texture
     }
 
-    private createBloomFramebuffer(gl: WebGL2RenderingContext): void {
+    public createBloomFramebuffer(gl: WebGL2RenderingContext): void {
         if(this.bloomFramebuffer) {
             gl.deleteFramebuffer(this.bloomFramebuffer)
             this.bloomFramebuffer = null
@@ -504,6 +503,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         // Save GL state
         const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST)
         const cullFaceWasEnabled = gl.isEnabled(gl.CULL_FACE)
+        const previousCullFaceMode = gl.getParameter(gl.CULL_FACE_MODE)
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, targetFramebuffer)
         if(targetFramebuffer) {
@@ -588,7 +588,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             // Use first instance in group to get atmosphere parameters
             if(instances.length > 0) {
                 const entityId = instances[0].entityId
-                const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittanceForEntity?.(entityId) ?? 1.0
+                const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittanceApproxForEntity?.(entityId) ?? 1.0
                 gl.uniform1f(shader.uniforms.atmosphereTransmittance, atmosphereTransmittance)
                 
                 // Terrain shadows debug flag
@@ -637,6 +637,7 @@ resetInstancedAttrib(gl, modelLoc + 2)
         else gl.disable(gl.DEPTH_TEST)
         if(cullFaceWasEnabled) gl.enable(gl.CULL_FACE)
         else gl.disable(gl.CULL_FACE)
+        gl.cullFace(previousCullFaceMode)
     }
 
     private renderGpuBloom(
@@ -700,7 +701,7 @@ resetInstancedAttrib(gl, modelLoc + 2)
         return this.bloomResultTexture
     }
 
-    private createBlurFramebuffers(gl: WebGL2RenderingContext): void {
+    public createBlurFramebuffers(gl: WebGL2RenderingContext): void {
         if(this.blurFramebufferA) {
             gl.deleteFramebuffer(this.blurFramebufferA)
             this.blurFramebufferA = null
@@ -768,7 +769,7 @@ resetInstancedAttrib(gl, modelLoc + 2)
         this.quadIndexCount = indices.length
     }
 
-    private renderBlurPass(
+    public renderBlurPass(
         gl: WebGL2RenderingContext,
         sourceTexture: WebGLTexture,
         targetFbo: WebGLFramebuffer | null,
@@ -781,32 +782,61 @@ resetInstancedAttrib(gl, modelLoc + 2)
             return
         }
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo)
-        if(targetFbo) {
-            gl.viewport(0, 0, width, height)
-        } else {
-            gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+        // Save GL state
+        const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST)
+        const blendWasEnabled = gl.isEnabled(gl.BLEND)
+        const cullFaceWasEnabled = gl.isEnabled(gl.CULL_FACE)
+        const depthMaskWasEnabled = gl.getParameter(gl.DEPTH_WRITEMASK)
+        const currentProgram = gl.getParameter(gl.CURRENT_PROGRAM)
+        const currentFBO = gl.getParameter(gl.FRAMEBUFFER_BINDING)
+        const currentViewport = gl.getParameter(gl.VIEWPORT)
+        const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE)
+        const texture0Binding = gl.getParameter(gl.TEXTURE_BINDING_2D)
+
+        try {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo)
+            if(targetFbo) {
+                gl.viewport(0, 0, width, height)
+            } else {
+                gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+            }
+
+            gl.disable(gl.DEPTH_TEST)
+            gl.disable(gl.BLEND)
+            gl.disable(gl.CULL_FACE)
+            gl.depthMask(false)
+
+            gl.useProgram(this.blurShader.program)
+            gl.uniform2f(this.blurShader.uniforms.direction, direction[0], direction[1])
+            gl.uniform1f(this.blurShader.uniforms.sigma, sigma)
+
+            gl.activeTexture(gl.TEXTURE0)
+            gl.bindTexture(gl.TEXTURE_2D, sourceTexture)
+            gl.uniform1i(this.blurShader.uniforms.texture, 0)
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVao)
+            gl.enableVertexAttribArray(this.blurShader.attribs.position)
+            gl.vertexAttribPointer(this.blurShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
+            gl.enableVertexAttribArray(this.blurShader.attribs.texCoord)
+            gl.vertexAttribPointer(this.blurShader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
+
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
+            gl.drawElements(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0)
+
+            gl.disableVertexAttribArray(this.blurShader.attribs.position)
+            gl.disableVertexAttribArray(this.blurShader.attribs.texCoord)
+        } finally {
+            // Restore GL state
+            gl.depthMask(depthMaskWasEnabled)
+            if (depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST)
+            if (blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND)
+            if (cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE)
+            gl.useProgram(currentProgram)
+            gl.bindFramebuffer(gl.FRAMEBUFFER, currentFBO)
+            gl.viewport(currentViewport[0], currentViewport[1], currentViewport[2], currentViewport[3])
+            gl.activeTexture(activeTexture)
+            gl.bindTexture(gl.TEXTURE_2D, texture0Binding)
         }
-
-        gl.useProgram(this.blurShader.program)
-        gl.uniform2f(this.blurShader.uniforms.direction, direction[0], direction[1])
-        gl.uniform1f(this.blurShader.uniforms.sigma, sigma)
-
-        gl.activeTexture(gl.TEXTURE0)
-        gl.bindTexture(gl.TEXTURE_2D, sourceTexture)
-        gl.uniform1i(this.blurShader.uniforms.texture, 0)
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVao)
-        gl.enableVertexAttribArray(this.blurShader.attribs.position)
-        gl.vertexAttribPointer(this.blurShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
-        gl.enableVertexAttribArray(this.blurShader.attribs.texCoord)
-        gl.vertexAttribPointer(this.blurShader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
-
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
-        gl.drawElements(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0)
-
-        gl.disableVertexAttribArray(this.blurShader.attribs.position)
-        gl.disableVertexAttribArray(this.blurShader.attribs.texCoord)
     }
 
 
@@ -983,9 +1013,6 @@ resetInstancedAttrib(gl, modelLoc + 2)
             if(this.quadIndexBuffer) this.gl.deleteBuffer(this.quadIndexBuffer)
             // Instance buffer
             if(this.instanceBuffer) this.gl.deleteBuffer(this.instanceBuffer)
-            // HDR framebuffer and texture
-            if(this.hdrFramebuffer) this.gl.deleteFramebuffer(this.hdrFramebuffer)
-            if(this.hdrTexture) this.gl.deleteTexture(this.hdrTexture)
             // Texture atlases
             this.atlas?.dispose(this.gl)
             this.nightAtlas?.dispose(this.gl)

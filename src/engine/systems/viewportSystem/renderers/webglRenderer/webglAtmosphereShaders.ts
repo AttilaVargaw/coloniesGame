@@ -127,8 +127,11 @@ float computeLightTransmittance(
     float tLightPlanetNear, tLightPlanetFar;
     bool hitPlanet = intersectSphere(samplePos - planetCenter, lightDir, planetRadius, tLightPlanetNear, tLightPlanetFar);
     
-    // If ray exits the planet sphere before reaching outer atmosphere, it's in shadow
-    if(hitPlanet && tLightPlanetFar > 0.0 && tLightPlanetNear < tLightFar) {
+    // If planet intersects the forward light-ray interval, it's in shadow
+    // Use small epsilon to avoid floating-point errors near surface
+    const float PLANET_SHADOW_EPSILON = 1e-4;
+    float planetEntry = max(tLightPlanetNear, PLANET_SHADOW_EPSILON);
+    if(hitPlanet && tLightPlanetFar > PLANET_SHADOW_EPSILON && planetEntry < tLightFar) {
         return 0.0;
     }
     
@@ -141,25 +144,26 @@ float computeLightTransmittance(
     
     // Use analytic approximation for light optical depth based on altitude
     // This avoids expensive ray marching for every view sample
-    float r = length(samplePos - planetCenter);
-    float altitude = r - planetRadius;
-    
-    // Scale height for light path
-    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
-    
-    // Optical depth along light path through atmosphere
-    // Approximation: integrate density along straight line through exponential atmosphere
-    // This is much faster than ray marching and gives good visual results
     float densityAtSample = sampleDensity(samplePos - planetCenter, planetRadius, thickness, scaleHeight);
     
-    // Light path length through atmosphere (approximated)
-    // For a spherical atmosphere, the light path length depends on the angle
-    float cosLightAngle = dot(lightDir, normalize(samplePos - planetCenter));
-    float lightPathLength = lightLength * max(cosLightAngle, 0.0) + lightLength * 0.5;
+    // Better low-quality approximation: Chapman-like using altitude and solar zenith
+    // solar zenith cosine at sample: mu = dot(lightDir, normalize(samplePos - planetCenter))
+    // lightDir points from planet toward star. mu = 1 when sun is directly overhead.
+    float mu = dot(lightDir, normalize(samplePos - planetCenter));
     
-    // Use Chapman function approximation for exponential atmosphere
-    // For simplicity, use density-weighted path length
-    float avgDensity = densityAtSample * 0.5; // Approximate average density along path
+    // Chapman function approximation for exponential atmosphere:
+    // optical depth ~ density * scaleHeight * secant(zenith)
+    // For mu > 0: secant ~ 1/mu; for mu <= 0: use limiting form
+    // Clamp mu to avoid extreme secant values near horizon
+    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
+    float secant = 1.0 / max(mu, 0.05);
+    secant = min(secant, 20.0);
+    float lightPathLength = sh * secant;
+    
+    // Density falls off exponentially with altitude; use Chapman integral:
+    // tau = density_at_sample * sh * secant * exp(-(altitude - 0) / sh) ... 
+    // Simplified: use density at sample * effective path length
+    float avgDensity = densityAtSample;
     
     float lightOpticalDepthR = avgDensity * lightPathLength * rayleigh;
     float lightOpticalDepthM = avgDensity * lightPathLength * mieStrength;
@@ -187,15 +191,16 @@ float computeLightTransmittance(
 }
 
 // Ray march through atmosphere to calculate integrated optical depth and scattering
-// Returns (transmission, scatteredRadiance, solarVisibility, totalDensity)
+// Returns (transmission, scatteredRadiance, solarVisibility)
 void integrateAtmosphere(
     vec3 rayOrigin, vec3 rayDir, vec3 planetCenter,
     float planetRadius, float thickness, float scaleHeight,
     float rayleigh, float mieStrength, float mieAnisotropy,
     vec3 vLightDir, vec3 vLightColor, vec3 vSkyColor,
     int viewSamples, int lightSamples,
+    float maxDistance,
     out float transmission, out vec3 scatteredRadiance,
-    out float solarVisibility, out float totalDensity
+    out float solarVisibility
 ) {
     float outerRadius = planetRadius + thickness;
     
@@ -204,26 +209,28 @@ void integrateAtmosphere(
         transmission = 1.0;
         scatteredRadiance = vec3(0.0);
         solarVisibility = 0.0;
-        totalDensity = 0.0;
         return;
     }
     
     // Clamp to valid range
-    tNear = max(tNear, 0.0);
+    float tStart = max(tNear, 0.0);
+    float tEnd = min(tFar, maxDistance);
     
-    // Check for planet intersection
+    // Check for planet intersection - clip integration at planet surface
     float tPlanetNear, tPlanetFar;
     bool hitPlanet = intersectSphere(rayOrigin - planetCenter, rayDir, planetRadius, tPlanetNear, tPlanetFar);
-    if(hitPlanet && tPlanetNear > tNear) {
-        tFar = min(tFar, tPlanetNear);
+    if(hitPlanet) {
+        float planetEntry = tPlanetNear >= 0.0 ? tPlanetNear : tPlanetFar;
+        if(planetEntry >= 0.0) {
+            tEnd = min(tEnd, planetEntry);
+        }
     }
     
-    float viewLength = max(tFar - tNear, 0.0);
+    float viewLength = max(tEnd - tStart, 0.0);
     if(viewLength <= 0.0) {
         transmission = 1.0;
         scatteredRadiance = vec3(0.0);
         solarVisibility = 0.0;
-        totalDensity = 0.0;
         return;
     }
     
@@ -232,7 +239,9 @@ void integrateAtmosphere(
     float g = mieAnisotropy;
     
     // Phase functions
-    float cosTheta = dot(-rayDir, vLightDir);
+    // rayDir points from camera into scene, vLightDir points from planet toward star
+    // For forward Mie scattering (g > 0), cosTheta = 1 when looking toward light
+    float cosTheta = clamp(dot(rayDir, vLightDir), -1.0, 1.0);
     float phaseR = rayleighPhase(cosTheta);
     float phaseM = miePhase(cosTheta, g);
     
@@ -247,7 +256,7 @@ void integrateAtmosphere(
     
     // View ray integration
     for(int i = 0; i < viewSamples; i++) {
-        float t = (float(i) + 0.5) / float(viewSamples) * viewLength + tNear;
+        float t = (float(i) + 0.5) / float(viewSamples) * viewLength + tStart;
         vec3 samplePos = rayOrigin + rayDir * t;
         vec3 planetRelPos = samplePos - planetCenter;
         float density = sampleDensity(planetRelPos, planetRadius, thickness, scaleHeight);
@@ -269,8 +278,9 @@ void integrateAtmosphere(
         );
         
         // Accumulate solar visibility for day/night factor
-        solarVisAccum += density * T_light;
-        densityAccum += density;
+        // Weight by T_view so farther samples contribute less to visible illumination
+        solarVisAccum += density * T_view * T_light;
+        densityAccum += density * T_view;
         
         // Apply sunset tint based on light path optical depth
         // sunsetFactor increases as light travels through more atmosphere
@@ -300,7 +310,6 @@ void integrateAtmosphere(
     
     // Output solar visibility for illumination
     solarVisibility = densityAccum > 1e-5 ? clamp(solarVisAccum / densityAccum, 0.0, 1.0) : 0.0;
-    totalDensity = densityAccum;
 }
 
 void main() {
@@ -327,24 +336,26 @@ void main() {
     float mieStrength = max(vMieParams.x, 0.0);
 
     vec3 normal = normalize(vNormal);
-    vec3 viewDir = normalize(uCameraPosition - vWorldPos);
     
-    // Calculate altitude relative to planet center (not world origin!)
-    vec3 planetRelativePos = vWorldPos - vPlanetCenter;
-    float r = length(planetRelativePos);
-    float altitude = r - planetRadius;
-    altitude = clamp(altitude, 0.0, thickness);
-
-    float density = atmosphereDensity(altitude, sh);
-
     // Calculate view direction from camera to fragment
     vec3 camToFrag = vWorldPos - uCameraPosition;
     float camDist = length(camToFrag);
     
-    // Handle camera inside atmosphere/planet (avoid division by zero)
-    vec3 viewRayDir = camDist > 0.001 ? camToFrag / camDist : -viewDir;
-    bool cameraInside = camDist < planetRadius + thickness;
-    bool cameraInsidePlanet = camDist < planetRadius;
+    // Handle camera very close to fragment (avoid division by zero)
+    if(camDist < 1e-6) {
+        discard;
+    }
+    
+    vec3 viewRayDir = camToFrag / camDist;
+    vec3 viewDir = -viewRayDir;
+    
+    // Camera-to-planet-center distance for inside-atmosphere/planet checks
+    float cameraPlanetDistance = length(uCameraPosition - vPlanetCenter);
+
+    // Discard if camera is inside the planet (avoids seeing through planet)
+    if(cameraPlanetDistance < planetRadius) {
+        discard;
+    }
 
     // Quality settings based on uniform
     // 0=low (4 view, 2 light), 1=medium (8 view, 4 light), 2=high (16 view, 8 light), 3=ultra (24 view, 12 light)
@@ -364,21 +375,23 @@ void main() {
         lightSamples = 12;
     }
     
-    // Integrate along view ray
+    // Integrate along view ray up to fragment distance
     float transmission;
     vec3 scatteredRadiance;
     float solarVisibility;
-    float totalDensity;
     integrateAtmosphere(
         uCameraPosition, viewRayDir, vPlanetCenter,
         planetRadius, thickness, sh,
         rayleigh, mieStrength, mieAnisotropy, vLightDir, vLightColor, vSkyColor,
         viewSamples, lightSamples,
-        transmission, scatteredRadiance, solarVisibility, totalDensity
+        camDist,
+        transmission, scatteredRadiance, solarVisibility
     );
 
     // If ray doesn't hit atmosphere, discard
-    if(transmission >= 1.0 && length(scatteredRadiance) < 0.001) {
+    // Only discard when transmission is effectively 1.0 (no scattering at all)
+    // Removed scattering threshold to preserve faint atmospheric contributions
+    if(transmission >= 1.0 - 1e-6) {
         discard;
     }
 
@@ -391,7 +404,9 @@ void main() {
     // No need for additional sunset tinting here
 
     // Apply day/night factor
-    vec3 scattered = scatteredRadiance * dayFactor;
+    // NOTE: scatteredRadiance already includes T_light weighting per sample,
+    // so do NOT multiply by dayFactor again (that would double-attenuate)
+    vec3 scattered = scatteredRadiance;
     
     // Improved limb rendering: 
     // - Limb brightening for backlit atmosphere (forward scattering)
@@ -403,25 +418,27 @@ void main() {
     // Multiple scattering approximation: add a subtle ambient term
     // This simulates light that has scattered multiple times in the atmosphere
     // Use the per-planet multipleScatterStrength parameter
-    // Use solarVisibility instead of camera transmission for correct illumination
-    float multipleScatterFactor = vMieParams.z * solarVisibility * dayFactor;
+    // Use solarVisibility (dayFactor) - do NOT square it
+    float multipleScatterFactor = max(vMieParams.z, 0.0) * solarVisibility;
     vec3 multipleScattered = vSkyColor * multipleScatterFactor * limbBrightening;
-    
-    // Use per-planet Mie anisotropy
-    float g = mieAnisotropy;
     
     // Rim glow at atmosphere edge (subtle)
     // Controlled by solar visibility to avoid night-side artifacts
     float rim = pow(1.0 - limbAngle, 3.0) * 0.25;
-    vec3 color = scattered + multipleScattered + vSkyColor * rim * 0.15 * dayFactor;
+    vec3 heuristicScattering = multipleScattered + vSkyColor * rim * 0.15 * dayFactor;
 
-    // Atmosphere opacity (not premultiplied)
-    // This gives correct compositing: L_final = L_scatter + T_view * L_background
+    // Atmosphere opacity
+    // For correct premultiplied compositing with gl.blendFunc(ONE, ONE_MINUS_SRC_ALPHA):
+    // L_final = L_scatter + T_view * L_background
+    // where L_scatter = scatteredRadiance + heuristicScattering * alpha
+    // T_view = transmission = 1 - alpha
     float alpha = clamp(1.0 - transmission, 0.0, 1.0);
 
-    // Output non-premultiplied linear HDR - let the main pipeline handle tone mapping
-    // The RGB is NOT multiplied by alpha (fix: was double-multiplying)
-    fragColor = vec4(color, alpha);
+    // Premultiply heuristic contributions by alpha so they vanish with opacity
+    // Integrated scattering (scatteredRadiance) is already correct without extra alpha
+    vec3 premultipliedColor = scattered + heuristicScattering * alpha;
+
+    fragColor = vec4(premultipliedColor, alpha);
 }`;
 
 

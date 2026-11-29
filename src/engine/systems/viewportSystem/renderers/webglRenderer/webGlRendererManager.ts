@@ -111,8 +111,12 @@ export class WebglRenderManager {
             this.atmosphereRenderer.setHdrFramebuffer(this.hdrFramebuffer)
         }
 
-        // Check bloom debug flag
-        const showBloom = this.engine?.getDebugManager().debugflags.showBloom ?? true
+        // Bloom is mandatory - always run extraction and blur
+        // Settings come from debug manager
+        const settings = this.engine?.getDebugManager()?.bloomSettings ?? { 
+            brightness: 3.5, contrast: 2.2, iterations: 4, alpha: 1, 
+            threshold: 0.22, thresholdStars: 0.06, knee: 0.1, sigma: 2.0, clamp: 10.0 
+        }
 
         // Bind HDR framebuffer and clear
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
@@ -131,13 +135,16 @@ export class WebglRenderManager {
         this.atmosphereRenderer.drawNodes()
         this.diskRenderer.drawNodes()
 
-        // Run bloom extraction and blur (if enabled)
-        const bloomTexture = showBloom ? this.sphereRenderer.getBloomResultTexture() : null
+        // Extract bloom from completed HDR scene (after all renderers)
+        const bloomTexture = this.extractBloom(gl, settings)
 
-        // Tone map pass (includes bloom composition if enabled)
+        // Tone map pass (includes bloom composition)
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
-        this.toneMapPass(gl, bloomTexture, showBloom)
+        this.toneMapPass(gl, bloomTexture, { 
+            bloomIntensity: settings.alpha, 
+            exposure: 1.15 
+        })
 
         const { cssHeight, cssWidth } = this.viewport.camera!
 
@@ -211,7 +218,64 @@ export class WebglRenderManager {
         return true
     }
 
-    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null, showBloom: boolean): void {
+    private extractBloom(
+        gl: WebGL2RenderingContext,
+        settings: { threshold: number; knee: number; clamp: number; sigma: number; iterations: number }
+    ): WebGLTexture | null {
+        if(!this.sphereRenderer.bloomFramebuffer || !this.sphereRenderer.extractBloomShader || 
+           !this.sphereRenderer.blurFramebufferA || !this.sphereRenderer.blurFramebufferB || 
+           !this.sphereRenderer.blurShader || !this.sphereRenderer.bloomTexture || 
+           !this.sphereRenderer.blurTextureA || !this.sphereRenderer.blurTextureB || !this.hdrTexture) {
+            return null
+        }
+
+        const passes = Math.max(1, Math.round(settings.iterations))
+        const bw = Math.min(this.sphereRenderer.bloomWidth || 0, Math.max(1, Math.floor(gl.canvas.width / 2)))
+        const bh = Math.min(this.sphereRenderer.bloomHeight || 0, Math.max(1, Math.floor(gl.canvas.height / 2)))
+        
+        // Ensure bloom framebuffers match canvas size
+        if(bw !== this.sphereRenderer.bloomWidth || bh !== this.sphereRenderer.bloomHeight) {
+            this.sphereRenderer.createBloomFramebuffer(gl)
+            this.sphereRenderer.createBlurFramebuffers(gl)
+        }
+
+        // Extract bright pixels from HDR buffer via fullscreen quad
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.sphereRenderer.bloomFramebuffer)
+        gl.viewport(0, 0, this.sphereRenderer.bloomWidth, this.sphereRenderer.bloomHeight)
+        gl.clearColor(0, 0, 0, 1)
+        gl.clear(gl.COLOR_BUFFER_BIT)
+
+        gl.useProgram(this.sphereRenderer.extractBloomShader!.program)
+        gl.uniform1f(this.sphereRenderer.extractBloomShader!.uniforms.bloomThreshold, settings.threshold)
+        gl.uniform1f(this.sphereRenderer.extractBloomShader!.uniforms.bloomKnee, settings.knee)
+        gl.uniform1f(this.sphereRenderer.extractBloomShader!.uniforms.bloomClamp, settings.clamp)
+        gl.activeTexture(gl.TEXTURE0)
+        gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
+        gl.uniform1i(this.sphereRenderer.extractBloomShader!.uniforms.texture, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereRenderer.quadVao)
+        gl.enableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.position)
+        gl.vertexAttribPointer(this.sphereRenderer.extractBloomShader!.attribs.position, 2, gl.FLOAT, false, 16, 0)
+        gl.enableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.texCoord)
+        gl.vertexAttribPointer(this.sphereRenderer.extractBloomShader!.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereRenderer.quadIndexBuffer)
+        gl.drawElements(gl.TRIANGLES, this.sphereRenderer.quadIndexCount, gl.UNSIGNED_SHORT, 0)
+        gl.disableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.position)
+        gl.disableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.texCoord)
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
+
+        let readTexture = this.sphereRenderer.bloomTexture
+        for(let i = 0; i < passes; i++) {
+            this.sphereRenderer.renderBlurPass(gl, readTexture, this.sphereRenderer.blurFramebufferA, [1.0 / this.sphereRenderer.bloomWidth, 0.0], this.sphereRenderer.bloomWidth, this.sphereRenderer.bloomHeight, settings.sigma)
+            this.sphereRenderer.renderBlurPass(gl, this.sphereRenderer.blurTextureA, this.sphereRenderer.blurFramebufferB, [0.0, 1.0 / this.sphereRenderer.bloomHeight], this.sphereRenderer.bloomWidth, this.sphereRenderer.bloomHeight, settings.sigma)
+            readTexture = this.sphereRenderer.blurTextureB
+        }
+
+        return readTexture
+    }
+
+    private toneMapPass(gl: WebGL2RenderingContext, bloomTexture: WebGLTexture | null, settings: { bloomIntensity: number; exposure: number }): void {
         if(!this.toneMapBloomShader || !this.hdrTexture || !this.toneMapQuadBuffer || !this.toneMapQuadIndexBuffer) {
             return
         }
@@ -224,7 +288,12 @@ export class WebglRenderManager {
         const currentFBO = gl.getParameter(gl.FRAMEBUFFER_BINDING);
         const currentViewport = gl.getParameter(gl.VIEWPORT);
         const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+        
+        // Save texture bindings for both units
+        gl.activeTexture(gl.TEXTURE0);
         const texture0Binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        gl.activeTexture(gl.TEXTURE1);
+        const texture1Binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
@@ -235,8 +304,8 @@ export class WebglRenderManager {
         gl.useProgram(this.toneMapBloomShader.program)
         gl.uniform1i(this.toneMapBloomShader.uniforms.hdrTexture, 0)
         gl.uniform1i(this.toneMapBloomShader.uniforms.bloomTexture, 1)
-        gl.uniform1f(this.toneMapBloomShader.uniforms.exposure, 1.15)
-        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, showBloom ? 1.25 : 0.0)
+        gl.uniform1f(this.toneMapBloomShader.uniforms.exposure, settings.exposure)
+        gl.uniform1f(this.toneMapBloomShader.uniforms.bloomIntensity, settings.bloomIntensity)
 
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
@@ -261,8 +330,13 @@ export class WebglRenderManager {
         gl.useProgram(currentProgram);
         gl.bindFramebuffer(gl.FRAMEBUFFER, currentFBO);
         gl.viewport(currentViewport[0], currentViewport[1], currentViewport[2], currentViewport[3]);
-        gl.activeTexture(activeTexture);
+        
+        // Restore texture bindings for both units
+        gl.activeTexture(gl.TEXTURE0);
         gl.bindTexture(gl.TEXTURE_2D, texture0Binding);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, texture1Binding);
+        gl.activeTexture(activeTexture);
     }
 
     projectNodes() {

@@ -20,6 +20,12 @@ import {
     uploadInstanceBatch,
 } from "./webglRendererUtils"
 
+function srgbToLinear(value: number): number {
+    return value <= 0.04045
+        ? value / 12.92
+        : Math.pow((value + 0.055) / 1.055, 2.4)
+}
+
 export class WebGLAtmosphereNode extends RenderableNode {
     constructor(
         entity: Entity,
@@ -58,31 +64,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         const width = gl.canvas.width
         const height = gl.canvas.height
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
-        gl.viewport(0, 0, width, height)
-
-        gl.useProgram(this.shader.program)
-
-        gl.uniformMatrix4fv(this.shader.uniforms.view, false, this.view)
-        gl.uniformMatrix4fv(this.shader.uniforms.projection, false, this.projection)
-        const [camX, camY, camZ] = camera.cameraPosition
-        gl.uniform3f(this.shader.uniforms.cameraPosition, camX, camY, camZ)
-        // Quality level: 0=low, 1=medium, 2=high, 3=ultra
-        gl.uniform1i(this.shader.uniforms.qualityLevel, 1)
-
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereVao)
-        const stride = 6 * 4
-        gl.enableVertexAttribArray(this.shader.attribs.position)
-        gl.vertexAttribPointer(this.shader.attribs.position, 3, gl.FLOAT, false, stride, 0)
-        gl.enableVertexAttribArray(this.shader.attribs.normal)
-        gl.vertexAttribPointer(this.shader.attribs.normal, 3, gl.FLOAT, false, stride, 3 * 4)
-
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereIndexBuffer)
-
-        if(!this.instanceBuffer) {
-            this.instanceBuffer = gl.createBuffer()
-        }
-
         let poolOffset = 0
         for(const { node, projected } of this.getProjectedCacheEntries()) {
             const { worldPos } = this.getProjected(node)
@@ -112,18 +93,37 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 const starColorComponent = starEntity.getComponent(ColorComponent)
                 if(starColorComponent?.fill) {
                     const [r, g, b] = chroma(starColorComponent.fill).rgb()
-                    lightColor = [r / 255 * attenuation, g / 255 * attenuation, b / 255 * attenuation]
+                    lightColor = [
+                        srgbToLinear(r / 255) * attenuation,
+                        srgbToLinear(g / 255) * attenuation,
+                        srgbToLinear(b / 255) * attenuation
+                    ]
                 }
             }
 
             const [sr, sg, sb] = chroma(node.atmosphere.skyColor).rgb()
-            const skyColor = [
-                sr / 255,
-                sg / 255,
-                sb / 255,
-            ]
 
             const sh = node.atmosphere.scaleHeight > 0 ? node.atmosphere.scaleHeight : node.atmosphere.thickness * 0.35
+
+            // Ensure instance pool has capacity
+            const requiredFloats = (this.pendingInstances.length + 1) * 45
+            if(this.sphereInstancePool!.length < requiredFloats) {
+                const newPool = new Float32Array(requiredFloats)
+                newPool.set(this.sphereInstancePool!)
+                this.sphereInstancePool = newPool
+            }
+            // Ensure batch buffer has capacity
+            if(this.sphereBatchBuffer!.length < requiredFloats) {
+                const newBatch = new Float32Array(requiredFloats)
+                newBatch.set(this.sphereBatchBuffer!)
+                this.sphereBatchBuffer = newBatch
+            }
+
+            const linearSkyColor = [
+                srgbToLinear(sr / 255),
+                srgbToLinear(sg / 255),
+                srgbToLinear(sb / 255),
+            ]
 
             const pool = this.sphereInstancePool!
             pool.set(model, poolOffset)
@@ -131,7 +131,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             pool.set(lightDir, poolOffset + 25)
             pool.set(lightColor, poolOffset + 28)
             pool.set([node.atmosphere.thickness, node.radius.radius, node.atmosphere.rayleigh, sh], poolOffset + 31)
-            pool.set(skyColor, poolOffset + 35)
+            pool.set(linearSkyColor, poolOffset + 35)
             // Mie params packed into vec4: x=strength, y=anisotropy, z=multipleScatterStrength, w=unused
             pool.set([node.atmosphere.mieStrength, node.atmosphere.mieAnisotropy, node.atmosphere.multipleScatterStrength, 0.0], poolOffset + 38)
             // Planet center (world position) - 3 floats at offset 42
@@ -144,11 +144,16 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         // Update surface integration cache for surface-atmosphere lighting consistency
         this.updateSurfaceIntegrationCache()
 
-        const totalFloats = this.pendingInstances.length * 45
-        if(totalFloats === 0) {
+        // Early exit if no instances - before any GL state changes
+        if(this.pendingInstances.length === 0) {
             return
         }
 
+        // Sort transparent instances back-to-front for correct alpha blending
+        // BEFORE building the GPU batch
+        this.pendingInstances.sort((a, b) => b.depth - a.depth);
+
+        const totalFloats = this.pendingInstances.length * 45
         this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_ATMOSPHERE_INSTANCES * 45)
         const batch = this.sphereBatchBuffer!.subarray(0, totalFloats)
         for(let i = 0; i < this.pendingInstances.length; i++) {
@@ -178,16 +183,126 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         setupInstancedAttrib(gl, this.shader.attribs.instanceMieParams, 4, 38 * 4, instanceStride)
         setupInstancedAttrib(gl, this.shader.attribs.instancePlanetCenter, 3, 42 * 4, instanceStride)
 
+        // Classify instances by camera position relative to atmosphere shell
+        const cameraPos = this.viewportSystem.camera!.cameraPosition
+        const pool = this.sphereInstancePool!
+        const outsideInstances: typeof this.pendingInstances = []
+        const insideInstances: typeof this.pendingInstances = []
+
+        for(const inst of this.pendingInstances) {
+            const offset = inst.offset
+            const planetCenter = vec3.fromValues(pool[offset + 42], pool[offset + 43], pool[offset + 44])
+            const planetRadius = pool[offset + 32]
+            const thickness = pool[offset + 31]
+            const atmosphereRadius = planetRadius + thickness
+            const distance = vec3.distance(cameraPos, planetCenter)
+
+            if(distance < atmosphereRadius && distance > planetRadius) {
+                // Camera is inside this atmosphere shell but outside the planet
+                insideInstances.push(inst)
+            } else if(distance > atmosphereRadius) {
+                // Camera is outside the atmosphere shell
+                outsideInstances.push(inst)
+            }
+            // If camera is inside planet, shader will discard - we can skip or include in outside
+        }
+
+        // Save GL state
+        const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST);
+        const blendWasEnabled = gl.isEnabled(gl.BLEND);
+        const cullFaceWasEnabled = gl.isEnabled(gl.CULL_FACE);
+        const depthMaskWasEnabled = gl.getParameter(gl.DEPTH_WRITEMASK);
+        const currentCullFaceMode = gl.getParameter(gl.CULL_FACE_MODE);
+        const currentProgram = gl.getParameter(gl.CURRENT_PROGRAM);
+        const currentFBO = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+        const currentViewport = gl.getParameter(gl.VIEWPORT);
+        const activeTexture = gl.getParameter(gl.ACTIVE_TEXTURE);
+        
+        // Save texture bindings for both units
+        gl.activeTexture(gl.TEXTURE0);
+        const texture0Binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        gl.activeTexture(gl.TEXTURE1);
+        const texture1Binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
+        
+        // Save blend factors and equations
+        const previousBlendSrcRGB = gl.getParameter(gl.BLEND_SRC_RGB);
+        const previousBlendDstRGB = gl.getParameter(gl.BLEND_DST_RGB);
+        const previousBlendSrcAlpha = gl.getParameter(gl.BLEND_SRC_ALPHA);
+        const previousBlendDstAlpha = gl.getParameter(gl.BLEND_DST_ALPHA);
+        const previousBlendEquationRGB = gl.getParameter(gl.BLEND_EQUATION_RGB);
+        const previousBlendEquationAlpha = gl.getParameter(gl.BLEND_EQUATION_ALPHA);
+
+        // Bind HDR framebuffer and setup viewport
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.hdrFramebuffer)
+        gl.viewport(0, 0, width, height)
+
+        gl.useProgram(this.shader.program)
+
+        gl.uniformMatrix4fv(this.shader.uniforms.view, false, this.view)
+        gl.uniformMatrix4fv(this.shader.uniforms.projection, false, this.projection)
+        const [camX, camY, camZ] = camera.cameraPosition
+        gl.uniform3f(this.shader.uniforms.cameraPosition, camX, camY, camZ)
+        // Quality level: 0=low, 1=medium, 2=high, 3=ultra
+        gl.uniform1i(this.shader.uniforms.qualityLevel, 1)
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereVao)
+        const stride = 6 * 4
+        gl.enableVertexAttribArray(this.shader.attribs.position)
+        gl.vertexAttribPointer(this.shader.attribs.position, 3, gl.FLOAT, false, stride, 0)
+        gl.enableVertexAttribArray(this.shader.attribs.normal)
+        gl.vertexAttribPointer(this.shader.attribs.normal, 3, gl.FLOAT, false, stride, 3 * 4)
+
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereIndexBuffer)
+
         gl.enable(gl.BLEND)
-        // Standard alpha blend: RGB is NOT premultiplied (fixed in shader)
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+        // Premultiplied alpha blend: RGB is scattering radiance (not multiplied by alpha)
+        // L_final = L_scatter + (1 - alpha) * L_background
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
         gl.enable(gl.DEPTH_TEST)
         gl.depthMask(false)
 
-        gl.drawElementsInstanced(gl.TRIANGLES, this.sphereIndexCount, this.sphereIndexType, 0, this.pendingInstances.length)
+        try {
+            // Render outside-shell atmospheres with back-face culling
+            if(outsideInstances.length > 0) {
+                gl.enable(gl.CULL_FACE)
+                gl.cullFace(gl.BACK)
+                gl.drawElementsInstanced(gl.TRIANGLES, this.sphereIndexCount, this.sphereIndexType, 0, outsideInstances.length)
+            }
 
-        gl.disable(gl.DEPTH_TEST)
-        gl.disable(gl.BLEND)
+            // Render inside-shell atmospheres with front-face culling
+            if(insideInstances.length > 0) {
+                gl.enable(gl.CULL_FACE)
+                gl.cullFace(gl.FRONT)
+                gl.drawElementsInstanced(gl.TRIANGLES, this.sphereIndexCount, this.sphereIndexType, 0, insideInstances.length)
+            }
+        } finally {
+            // Restore GL state
+            gl.depthMask(depthMaskWasEnabled);
+            if (depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+            if (blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+            if (cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+            gl.cullFace(currentCullFaceMode);
+            
+            // Restore blend factors and equations
+            gl.blendFuncSeparate(
+                previousBlendSrcRGB,
+                previousBlendDstRGB,
+                previousBlendSrcAlpha,
+                previousBlendDstAlpha
+            );
+            gl.blendEquationSeparate(
+                previousBlendEquationRGB,
+                previousBlendEquationAlpha
+            );
+            
+            gl.useProgram(currentProgram);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, currentFBO);
+            gl.viewport(currentViewport[0], currentViewport[1], currentViewport[2], currentViewport[3]);
+            gl.activeTexture(activeTexture);
+            gl.bindTexture(gl.TEXTURE_2D, texture0Binding);
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, texture1Binding);
+        }
         resetInstancedAttrib(gl, modelLoc)
         resetInstancedAttrib(gl, modelLoc + 1)
         resetInstancedAttrib(gl, modelLoc + 2)
@@ -307,14 +422,14 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     private _cachedSkyColor = [1.0, 1.0, 1.0]
     private _cachedHeight = 0.0
     private _skyColorByEntity = new Map<string, [number, number, number]>()
-    private _transmittanceByEntity = new Map<string, number>()
+    private _transmittanceApproxByEntity = new Map<string, number>()
 
-    getAtmosphereTransmittance(): number {
+    getAtmosphereTransmittanceApprox(): number {
         return this._cachedTransmittance
     }
 
-    getAtmosphereTransmittanceForEntity(entityId: string): number {
-        return this._transmittanceByEntity.get(entityId) ?? 1.0
+    getAtmosphereTransmittanceApproxForEntity(entityId: string): number {
+        return this._transmittanceApproxByEntity.get(entityId) ?? 1.0
     }
 
     getSkyColor(): [number, number, number] {
@@ -331,7 +446,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
     // Update cached atmosphere properties for surface integration
     updateSurfaceIntegrationCache(): void {
-        this._transmittanceByEntity.clear()
+        this._transmittanceApproxByEntity.clear()
         if(!this.pendingInstances.length) {
             this._cachedTransmittance = 1.0
             this._cachedSkyColor = [1.0, 1.0, 1.0]
@@ -349,17 +464,17 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             const skyColor = [pool[offset + 35], pool[offset + 36], pool[offset + 37]] as [number, number, number]
             this._skyColorByEntity.set(entityId, skyColor)
             
-            // Compute per-entity transmittance
+            // Compute per-entity transmittance approximation
             // Atmosphere params: thickness, planetRadius, rayleigh, scaleHeight at offset 31
             const thickness = pool[offset + 31]
             const scaleHeight = pool[offset + 34] || thickness * 0.35
-            const rayleigh = pool[offset + 33] || 1.0
+            const rayleigh = Math.max(0, pool[offset + 33])
             const verticalOpticalDepth = (thickness / scaleHeight) * rayleigh
-            const transmittance = Math.exp(-verticalOpticalDepth)
-            this._transmittanceByEntity.set(entityId, transmittance)
+            const transmittanceApprox = Math.exp(-verticalOpticalDepth)
+            this._transmittanceApproxByEntity.set(entityId, transmittanceApprox)
         }
 
-        // Average transmittance across all atmosphere instances (for backward compat)
+        // Average transmittance approximation across all atmosphere instances (for backward compat)
         // For simplicity, use the first instance
         const firstInstance = this.pendingInstances[0]
         if(firstInstance) {
@@ -367,7 +482,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             const pool = this.sphereInstancePool!
             const thickness = pool[offset + 31]
             const scaleHeight = pool[offset + 34] || thickness * 0.35
-            const rayleigh = pool[offset + 33] || 1.0
+            const rayleigh = Math.max(0, pool[offset + 33])
             this._cachedSkyColor = [pool[offset + 35], pool[offset + 36], pool[offset + 37]]
             this._cachedHeight = scaleHeight
             const verticalOpticalDepth = (thickness / scaleHeight) * rayleigh
