@@ -300,6 +300,9 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
             this.instanceBuffer = upload.buffer
             this.instanceBufferCapacity = upload.capacity
 
+            // Bind instance buffer for instance attribute setup (uploadInstanceBatch restores previous binding)
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+
             setupInstancedAttrib(gl, this.shader.attribs.instanceTranslation, 2, 0, instanceStride)
             setupInstancedAttrib(gl, this.shader.attribs.instanceScale, 2, 2 * 4, instanceStride)
             setupInstancedAttrib(gl, this.shader.attribs.instanceRotation, 1, 4 * 4, instanceStride)

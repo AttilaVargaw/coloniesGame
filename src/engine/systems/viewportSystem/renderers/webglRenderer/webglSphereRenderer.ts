@@ -571,6 +571,9 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             this.instanceBuffer = upload.buffer
             this.sphereInstanceBufferCapacity = upload.capacity
 
+            // Bind instance buffer for instance attribute setup (uploadInstanceBatch restores previous binding)
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+
             setupInstancedAttrib(gl, modelLoc, 4, 0, instanceStride)
             setupInstancedAttrib(gl, modelLoc + 1, 4, 16, instanceStride)
             setupInstancedAttrib(gl, modelLoc + 2, 4, 32, instanceStride)

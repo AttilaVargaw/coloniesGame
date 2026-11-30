@@ -109,7 +109,6 @@ export const industrySectorBlueprints = new Map<keyof IndustrialSectors, SectorB
     })],
     ["forestry", ({
         name: "forestry", goodsRequirements: {
-            chemicals: 30
         },
         governanceDemand: 20,
         lawEnforcementDemand: 0,

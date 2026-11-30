@@ -61,14 +61,13 @@ uniform int uQualityLevel; // 0=low, 1=medium, 2=high, 3=ultra
 layout(location = 0) out vec4 fragColor;
 
 // Rayleigh scattering coefficients (wavelength dependent: blue scatters more)
-vec3 rayleighCoefficients(vec3 skyColor) {
+vec3 rayleighCoefficients() {
     // Proper wavelength-dependent Rayleigh scattering (λ^-4)
     // Approximate wavelengths for RGB: 650nm (red), 550nm (green), 450nm (blue)
     // Scattering coefficient ∝ 1/λ^4
     // Normalized so green = 1.0
-    // Red: (550/650)^4 ≈ 0.57, Green: 1.0, Blue: (550/450)^4 ≈ 2.32
-    vec3 wavelengthRatios = vec3(0.57, 1.0, 2.32);
-    return wavelengthRatios * skyColor;
+    // Red: (550/650)^4 ≈ 0.512, Green: 1.0, Blue: (550/450)^4 ≈ 2.23
+    return vec3(0.512, 1.0, 2.23);
 }
 
 float rayleighPhase(float cosTheta) {
@@ -109,6 +108,56 @@ float sampleDensity(vec3 point, float planetRadius, float thickness, float scale
     return atmosphereDensity(altitude, sh);
 }
 
+// Planet-shadow intersection test with scale-aware epsilon
+// Returns true if the forward light-ray intersects the planet before leaving atmosphere
+bool isPlanetOccluded(
+    vec3 samplePos,
+    vec3 lightDir,
+    vec3 planetCenter,
+    float planetRadius,
+    float atmosphereExit
+) {
+    float tNear, tFar;
+    if(!intersectSphere(samplePos - planetCenter, lightDir, planetRadius, tNear, tFar)) {
+        return false;
+    }
+
+    // Scale-aware surface epsilon to avoid floating-point instability near surface
+    // 1e-6 relative to planet radius, with 1e-5 absolute minimum
+    float surfaceEpsilon = max(planetRadius * 1e-6, 1e-5);
+    
+    // Explicit check for sample at or very near the planet surface
+    vec3 radial = samplePos - planetCenter;
+    float radialLength = length(radial);
+    
+    if(radialLength <= 1e-8) {
+        return true; // At planet center - fully occluded
+    }
+    
+    // Check if sample is actually within surface tolerance
+    float altitude = radialLength - planetRadius;
+    
+    if(abs(altitude) <= surfaceEpsilon) {
+        vec3 radialDirection = radial / radialLength;
+        float radialLightDot = dot(radialDirection, lightDir);
+        
+        // Outward or tangent ray from surface: not occluded by planet
+        if(radialLightDot >= 0.0) {
+            return false;
+        }
+    }
+    
+    // Forward intersection interval for remaining cases
+    float entry = max(tNear, 0.0);
+    float exit = tFar;
+    
+    // Require a meaningful forward intersection through the planet
+    bool meaningfulIntersection = exit > entry + surfaceEpsilon;
+    
+    // Planet blocks light if intersection occurs before atmosphere exit
+    return meaningfulIntersection && (entry < atmosphereExit);
+}
+
 // Compute light transmittance from a sample point to the sun
 // Optimized: uses analytic approximation for light path through atmosphere
 float computeLightTransmittance(
@@ -123,59 +172,64 @@ float computeLightTransmittance(
         return 1.0; // No atmosphere intersection
     }
     
-    // Check for planet intersection - robust handling
-    float tLightPlanetNear, tLightPlanetFar;
-    bool hitPlanet = intersectSphere(samplePos - planetCenter, lightDir, planetRadius, tLightPlanetNear, tLightPlanetFar);
-    
-    // If planet intersects the forward light-ray interval, it's in shadow
-    // Use small epsilon to avoid floating-point errors near surface
-    const float PLANET_SHADOW_EPSILON = 1e-4;
-    float planetEntry = max(tLightPlanetNear, PLANET_SHADOW_EPSILON);
-    if(hitPlanet && tLightPlanetFar > PLANET_SHADOW_EPSILON && planetEntry < tLightFar) {
+    // Planet-shadow intersection test
+    if(isPlanetOccluded(samplePos, lightDir, planetCenter, planetRadius, tLightFar)) {
         return 0.0;
     }
     
-    // Clamp to valid range
+    // For low quality, use curvature-aware approximation
+    if(lightSamples <= 2) {
+        // Use analytic approximation for light optical depth based on altitude
+        // This avoids expensive ray marching for every view sample
+        float densityAtSample = sampleDensity(samplePos - planetCenter, planetRadius, thickness, scaleHeight);
+        
+        // Low-quality approximation: smooth curvature-aware optical-depth estimate.
+        // This is a practical secant heuristic, not an exact Chapman integral.
+        // solar zenith cosine at sample: mu = dot(lightDir, radialDirection)
+        // lightDir points from planet toward star. mu = 1 when sun is directly overhead.
+        vec3 radial = samplePos - planetCenter;
+        float radialLength = length(radial);
+        
+        if(radialLength <= 1e-8) {
+            return 1.0; // At planet center - no atmosphere
+        }
+        
+        vec3 radialDirection = radial / radialLength;
+        float mu = dot(lightDir, radialDirection);
+        
+        float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
+        
+        // Dimensionless curvature parameter: a = (R + h) / H
+        float curvatureParam = radialLength / sh;
+        
+        // Continuous curvature-aware secant approximation
+        // For plane-parallel: secant = 1/mu
+        // For spherical: use sqrt(mu^2 + 1/a^2) as curvature-aware denominator
+        float curvatureTerm = inversesqrt(max(curvatureParam, 1.0));
+        float effectiveMu = sqrt(mu * mu + curvatureTerm * curvatureTerm);
+        
+        float secant = 1.0 / max(effectiveMu, 1e-4);
+        secant = min(secant, 100.0);
+        float lightPathLength = sh * secant;
+        
+        // Average density along light path (no double falloff - sampleDensity already returns exp(-altitude/sh))
+        float avgDensity = densityAtSample;
+        
+        float lightOpticalDepthR = avgDensity * lightPathLength * rayleigh;
+        float lightOpticalDepthM = avgDensity * lightPathLength * mieStrength;
+        
+        return exp(-lightOpticalDepthR - lightOpticalDepthM);
+    }
+    
+    // Higher quality: use actual ray marching
     float tStart = max(tLightNear, 0.0);
     float tEnd = tLightFar;
     float lightLength = max(tEnd - tStart, 0.0);
     
     if(lightLength <= 0.0) return 1.0;
     
-    // Use analytic approximation for light optical depth based on altitude
-    // This avoids expensive ray marching for every view sample
-    float densityAtSample = sampleDensity(samplePos - planetCenter, planetRadius, thickness, scaleHeight);
-    
-    // Better low-quality approximation: Chapman-like using altitude and solar zenith
-    // solar zenith cosine at sample: mu = dot(lightDir, normalize(samplePos - planetCenter))
-    // lightDir points from planet toward star. mu = 1 when sun is directly overhead.
-    float mu = dot(lightDir, normalize(samplePos - planetCenter));
-    
-    // Chapman function approximation for exponential atmosphere:
-    // optical depth ~ density * scaleHeight * secant(zenith)
-    // For mu > 0: secant ~ 1/mu; for mu <= 0: use limiting form
-    // Clamp mu to avoid extreme secant values near horizon
-    float sh = scaleHeight > 0.0 ? scaleHeight : thickness * 0.35;
-    float secant = 1.0 / max(mu, 0.05);
-    secant = min(secant, 20.0);
-    float lightPathLength = sh * secant;
-    
-    // Density falls off exponentially with altitude; use Chapman integral:
-    // tau = density_at_sample * sh * secant * exp(-(altitude - 0) / sh) ... 
-    // Simplified: use density at sample * effective path length
-    float avgDensity = densityAtSample;
-    
-    float lightOpticalDepthR = avgDensity * lightPathLength * rayleigh;
-    float lightOpticalDepthM = avgDensity * lightPathLength * mieStrength;
-    
-    // For low quality, use even simpler approximation
-    if(lightSamples <= 2) {
-        return exp(-lightOpticalDepthR - lightOpticalDepthM);
-    }
-    
-    // Higher quality: use actual ray marching
-    lightOpticalDepthR = 0.0;
-    lightOpticalDepthM = 0.0;
+    float lightOpticalDepthR = 0.0;
+    float lightOpticalDepthM = 0.0;
     
     for(int j = 0; j < lightSamples; j++) {
         float lt = (float(j) + 0.5) / float(lightSamples) * lightLength + tStart;
@@ -196,7 +250,7 @@ void integrateAtmosphere(
     vec3 rayOrigin, vec3 rayDir, vec3 planetCenter,
     float planetRadius, float thickness, float scaleHeight,
     float rayleigh, float mieStrength, float mieAnisotropy,
-    vec3 vLightDir, vec3 vLightColor, vec3 vSkyColor,
+    vec3 vLightDir, vec3 vLightColor,
     int viewSamples, int lightSamples,
     float maxDistance,
     out float transmission, out vec3 scatteredRadiance,
@@ -235,7 +289,7 @@ void integrateAtmosphere(
     }
     
     // Rayleigh coefficients
-    vec3 rayleighCoeff = rayleighCoefficients(vSkyColor);
+    vec3 rayleighCoeff = rayleighCoefficients();
     float g = mieAnisotropy;
     
     // Phase functions
@@ -382,16 +436,17 @@ void main() {
     integrateAtmosphere(
         uCameraPosition, viewRayDir, vPlanetCenter,
         planetRadius, thickness, sh,
-        rayleigh, mieStrength, mieAnisotropy, vLightDir, vLightColor, vSkyColor,
+        rayleigh, mieStrength, mieAnisotropy, vLightDir, vLightColor,
         viewSamples, lightSamples,
         camDist,
         transmission, scatteredRadiance, solarVisibility
     );
 
     // If ray doesn't hit atmosphere, discard
-    // Only discard when transmission is effectively 1.0 (no scattering at all)
-    // Removed scattering threshold to preserve faint atmospheric contributions
-    if(transmission >= 1.0 - 1e-6) {
+    // Discard only when both alpha and scattered radiance are negligible
+    float alpha = clamp(1.0 - transmission, 0.0, 1.0);
+    float maxScattered = max(max(scatteredRadiance.r, scatteredRadiance.g), scatteredRadiance.b);
+    if(alpha <= 1e-7 && maxScattered <= 1e-8) {
         discard;
     }
 
@@ -432,7 +487,6 @@ void main() {
     // L_final = L_scatter + T_view * L_background
     // where L_scatter = scatteredRadiance + heuristicScattering * alpha
     // T_view = transmission = 1 - alpha
-    float alpha = clamp(1.0 - transmission, 0.0, 1.0);
 
     // Premultiply heuristic contributions by alpha so they vanish with opacity
     // Integrated scattering (scatteredRadiance) is already correct without extra alpha
