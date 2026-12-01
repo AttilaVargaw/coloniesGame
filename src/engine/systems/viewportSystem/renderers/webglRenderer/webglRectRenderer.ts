@@ -316,7 +316,24 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
 
             _lastPage = bindPageTexture(gl, this.atlas.getTextures(gl), page, 0, this.shader.uniforms.texture, _lastPage)
 
+            // Drain any pre-existing GL errors before this specific draw
+            let preError = gl.getError()
+            while(preError !== gl.NO_ERROR) {
+                console.warn("[Rect pre-draw GL error]", preError)
+                preError = gl.getError()
+            }
+
             gl.drawElementsInstanced(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0, instances.length)
+
+            // Check immediately after this exact draw
+            const postError = gl.getError()
+            console.log("[Rect draw result]", {
+                instanceCount: instances.length,
+                indexCount: this.quadIndexCount,
+                indexType: gl.UNSIGNED_SHORT,
+                postError,
+                failed: postError !== gl.NO_ERROR,
+            })
         }
 
         gl.depthMask(true)

@@ -614,7 +614,24 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             lastNormalPage = bindPageTexture(gl, this.normalAtlas.getTextures(gl), normalPage, 4, shader.uniforms.normalMap, lastNormalPage)
             lastHeightPage = bindPageTexture(gl, this.heightAtlas.getTextures(gl), heightPage, 5, shader.uniforms.heightMap, lastHeightPage)
 
+            // Drain any pre-existing GL errors before this specific draw
+            let preError = gl.getError()
+            while(preError !== gl.NO_ERROR) {
+                console.warn("[Sphere pre-draw GL error]", preError)
+                preError = gl.getError()
+            }
+
             gl.drawElementsInstanced(gl.TRIANGLES, mesh.indexCount, mesh.indexType, 0, instances.length)
+
+            // Check immediately after this exact draw
+            const postError = gl.getError()
+            console.log("[Sphere draw result]", {
+                instanceCount: instances.length,
+                indexCount: mesh.indexCount,
+                indexType: mesh.indexType,
+                postError,
+                failed: postError !== gl.NO_ERROR,
+            })
         }
 
         gl.disable(gl.DEPTH_TEST)

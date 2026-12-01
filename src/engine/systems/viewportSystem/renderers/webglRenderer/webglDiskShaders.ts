@@ -42,7 +42,7 @@ void main() {
     float dist = length(vTexCoord - 0.5) * 2.0;
 
     // Soft edge falloff instead of hard discard
-    float outerEdge = smoothstep(1.0, 0.88, dist);
+    float outerEdge = 1.0 - smoothstep(0.88, 1.0, dist);
     float innerEdge = smoothstep(uInnerRadiusRatio, uInnerRadiusRatio * 1.12, dist);
     float edge = outerEdge * innerEdge;
     if(edge < 0.02) {

@@ -492,6 +492,9 @@ void main() {
     // Integrated scattering (scatteredRadiance) is already correct without extra alpha
     vec3 premultipliedColor = scattered + heuristicScattering * alpha;
 
+    // DIAGNOSTIC: Cyan shell to verify geometry alignment
+    // fragColor = vec4(0.0, 0.65, 0.8, 0.65);
+
     fragColor = vec4(premultipliedColor, alpha);
 }`;
 

@@ -39,6 +39,13 @@ export abstract class WebGLBaseRenderer<N extends RenderableNode> extends BaseRe
         this.gl.viewport(0, 0, width, height)
     }
 
+    protected disposeInstanceBuffer(): void {
+        if(this.gl && this.instanceBuffer) {
+            this.gl.deleteBuffer(this.instanceBuffer)
+            this.instanceBuffer = null
+        }
+    }
+
     protected endFrameFallback(): void {
         const ctx = this.canvas.getContext("2d")
         if(ctx) {
@@ -63,10 +70,7 @@ export abstract class WebGLBaseRenderer<N extends RenderableNode> extends BaseRe
 
     removeFromEngine(): this {
         if(this.gl) {
-            if(this.instanceBuffer) {
-                this.gl.deleteBuffer(this.instanceBuffer)
-                this.instanceBuffer = null
-            }
+            this.disposeInstanceBuffer()
         }
         return super.removeFromEngine()
     }

@@ -97,10 +97,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
         // Reset capacity warning flag only if no longer over capacity
         const overCapacity = eligibleCount > MAX_ATMOSPHERE_INSTANCES
-        if (overCapacity && !this._capacityWarningIssued) {
+        if(overCapacity && !this._capacityWarningIssued) {
             console.warn(`Max atmosphere instances (${MAX_ATMOSPHERE_INSTANCES}) reached, ~${eligibleCount - MAX_ATMOSPHERE_INSTANCES} excess may be skipped`)
             this._capacityWarningIssued = true
-        } else if (!overCapacity) {
+        } else if(!overCapacity) {
             this._capacityWarningIssued = false
         }
 
@@ -133,21 +133,13 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             return
         }
 
-        // Robust lookAt: select least-aligned world axis as up vector to avoid singularity
-        const ax = Math.abs(forward[0])
-        const ay = Math.abs(forward[1])
-        const az = Math.abs(forward[2])
-
-        const up: vec3 =
-            ax <= ay && ax <= az ? [1, 0, 0] :
-            ay <= az ? [0, 1, 0] :
-            [0, 0, 1]
-
+        // Use same lookAt as planet renderer: fixed world-up vector [0, 1, 0]
+        // This ensures consistent camera orientation between planet and atmosphere renderers
         mat4.lookAt(this.view, cam, [
             cam[0] + forward[0],
             cam[1] + forward[1],
             cam[2] + forward[2],
-        ], up)
+        ], [0, 1, 0])
 
         // Validate generated view matrix for Float32 representability
         for(const value of this.view) {
@@ -177,20 +169,20 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 }
                 continue
             }
-            
+
             const thickness = Number.isFinite(node.atmosphere.thickness) ? Math.max(0, node.atmosphere.thickness) : 0
             const rayleigh = Number.isFinite(node.atmosphere.rayleigh) ? Math.min(MAX_RAYLEIGH, Math.max(0, node.atmosphere.rayleigh)) : 0
             const scaleHeight = sanitizeScaleHeight(node.atmosphere.scaleHeight, thickness)
-            
+
             // Skip if no atmosphere (zero thickness)
-            if (thickness <= 0) {
+            if(thickness <= 0) {
                 continue
             }
-            
+
             // Enforce max instance limit during collection (after filtering)
             // Continue iterating to update cache/validation, but don't add more GPU instances
             const atCapacity = this.pendingInstances.length >= MAX_ATMOSPHERE_INSTANCES
-            
+
             // Sanitize Mie parameters
             const mieStrength = Number.isFinite(node.atmosphere.mieStrength) ? Math.max(0, node.atmosphere.mieStrength) : 0
             const mieAnisotropy = Number.isFinite(node.atmosphere.mieAnisotropy)
@@ -208,13 +200,13 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             mat4.identity(model)
             mat4.translate(model, model, worldPos)
             const atmosphereRadius = radius + thickness
-            
+
             // Validate packed Float32 values and computed atmosphere radius
             if(!Number.isFinite(atmosphereRadius) || atmosphereRadius <= 0 || atmosphereRadius > 1e12) {
                 // Skip instances with invalid radius (too large or negative)
                 continue
             }
-            
+
             mat4.scale(model, model, [atmosphereRadius, atmosphereRadius, atmosphereRadius])
 
             const normalMatrix = mat3.create()
@@ -230,7 +222,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
             if(starEntity) {
                 const starPos = getAbsolute(starEntity, this.engine!)
-                
+
                 // Validate star position
                 if(
                     Number.isFinite(starPos[0]) &&
@@ -239,10 +231,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 ) {
                     const lightDirRaw: vec3 = vec3.sub(vec3.create(), starPos, worldPos)
                     const lightDirLength = vec3.length(lightDirRaw)
-                    
+
                     if(Number.isFinite(lightDirLength) && lightDirLength > 1e-8) {
                         lightDir = vec3.normalize(vec3.create(), lightDirRaw)
-                        
+
                         const attenuation = Math.min(1.0, 150.0 / lightDirLength)
 
                         const starColorComponent = starEntity.getComponent(ColorComponent)
@@ -325,10 +317,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 // Planet center (world position) - 3 floats at offset 42
                 pool.set(worldPos, poolOffset + 42)
 
-                this.pendingInstances.push({ 
-                    depth: (worldPos[0] - cam[0]) * forward[0] + (worldPos[1] - cam[1]) * forward[1] + (worldPos[2] - cam[2]) * forward[2], 
-                    offset: poolOffset, 
-                    entityId: node.entity.id 
+                this.pendingInstances.push({
+                    depth: (worldPos[0] - cam[0]) * forward[0] + (worldPos[1] - cam[1]) * forward[1] + (worldPos[2] - cam[2]) * forward[2],
+                    offset: poolOffset,
+                    entityId: node.entity.id
                 })
                 poolOffset += INSTANCE_STRIDE
             }
@@ -354,8 +346,8 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         }
 
         // ===== RENDERING PHASE SETUP =====
-        const width = gl.canvas.width
-        const height = gl.canvas.height
+        const width = camera.context.canvas.width
+        const height = camera.context.canvas.height
 
         // Verify HDR framebuffer attachment dimensions match viewport
         // (ensureHdrFramebuffer in manager should guarantee this, but validate defensively)
@@ -364,7 +356,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
         // Update projection matrix with current canvas dimensions
         const aspectRatio = width / height
-        
+
         // Validate projection parameters
         const fov = camera.fieldOfView
         const near = camera.minDistance * 0.1
@@ -380,6 +372,13 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         }
         mat4.perspective(this.projection, fov, aspectRatio, near, far)
 
+        // Validate generated projection matrix for Float32 representability
+        for(const value of this.projection) {
+            if(!Number.isFinite(value)) {
+                return
+            }
+        }
+
         // Save GL state BEFORE any GL mutations
         const depthTestWasEnabled = gl.isEnabled(gl.DEPTH_TEST);
         const blendWasEnabled = gl.isEnabled(gl.BLEND);
@@ -394,7 +393,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         // Save separate read/draw framebuffer bindings for proper WebGL2 restoration
         const previousDrawFramebuffer = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
         const previousReadFramebuffer = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
-        
+
         // Save blend factors and equations
         const previousBlendSrcRGB = gl.getParameter(gl.BLEND_SRC_RGB);
         const previousBlendDstRGB = gl.getParameter(gl.BLEND_DST_RGB);
@@ -430,23 +429,23 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             // Classify instances in global sorted order to preserve transparency ordering
             const drawCameraPos = this.viewportSystem.camera!.cameraPosition
             const drawPool = this.sphereInstancePool!
-            
+
             type InstanceWithMode = { inst: { depth: number; offset: number; entityId: string }; mode: 'outside' | 'inside' }
             const classified: InstanceWithMode[] = []
-            
+
             for(const inst of this.pendingInstances) {
                 const offset = inst.offset
                 const planetCenter = vec3.fromValues(drawPool[offset + 42], drawPool[offset + 43], drawPool[offset + 44])
                 const planetRadius = drawPool[offset + 32]
                 const thickness = drawPool[offset + 31]
                 const atmosphereRadius = planetRadius + thickness
-                
+
                 // Use Math.hypot for robust distance calculation to avoid Float32 intermediate overflow
                 const dx = drawCameraPos[0] - planetCenter[0]
                 const dy = drawCameraPos[1] - planetCenter[1]
                 const dz = drawCameraPos[2] - planetCenter[2]
                 const distance = Math.hypot(dx, dy, dz)
-                
+
                 if(!Number.isFinite(distance)) {
                     continue
                 }
@@ -458,9 +457,9 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
                 // Robust boundary classification with scale-relative epsilon
                 const epsilon = Math.max(1e-6, atmosphereRadius * 1e-6)
-                
+
                 // Skip if camera is inside the solid planet
-                if (distance < planetRadius - epsilon) {
+                if(distance < planetRadius - epsilon) {
                     continue
                 }
 
@@ -478,11 +477,11 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                     i++
                 }
                 const runLength = i - start
-                
+
                 // Build batch directly from classified slice to avoid temporary array allocation
-                const { buffer: batchBuffer, used: batch } = this.buildAtmosphereBatchFromClassified(classified, start, runLength, 
+                const { buffer: batchBuffer, used: batch } = this.buildAtmosphereBatchFromClassified(classified, start, runLength,
                     currentMode === 'outside' ? this.outsideBatchBuffer : this.insideBatchBuffer)
-                
+
                 // Store the backing buffer to retain capacity
                 if(currentMode === 'outside') {
                     this.outsideBatchBuffer = batchBuffer
@@ -500,23 +499,143 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
                 // Rebind instance buffer to VAO after potential reallocation
                 // Keeps atmosphereVao bound for draw
-                this.rebindInstanceBufferToVao(gl)
+                this.rebindInstanceBufferToVao(gl, instanceCount)
 
                 // Set culling mode for this run
                 gl.enable(gl.CULL_FACE)
-                gl.cullFace(currentMode === 'outside' ? gl.BACK : gl.FRONT)
+                gl.cullFace(currentMode === 'outside' ? gl.FRONT : gl.BACK)
 
-                // Draw this run with exact instance count
-                gl.drawElementsInstanced(gl.TRIANGLES, this.sphereIndexCount, this.sphereIndexType, 0, instanceCount)
+                // Draw validation
+                // const indexBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING) as WebGLBuffer | null
+                // const indexBufferBytes = indexBuffer ? gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER, gl.BUFFER_SIZE) : 0
+                // const instanceBufferBytes = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
+                // const expectedIndexBytes = this.sphereIndexCount * (this.sphereIndexType === gl.UNSIGNED_INT ? 4 : 2)
+                // console.log("[Atmosphere draw validation]", {
+                //     instanceCount,
+                //     sphereIndexCount: this.sphereIndexCount,
+                //     sphereIndexType: this.sphereIndexType,
+                //     expectedIndexBytes,
+                //     actualIndexBytes: indexBufferBytes,
+                //     expectedInstanceBytes: instanceCount * 180,
+                //     actualInstanceBytes: instanceBufferBytes,
+                //     instanceBufferCapacity: this.atmosphereInstanceBufferCapacity,
+                //     vaoBound: gl.getParameter(gl.VERTEX_ARRAY_BINDING) === this.atmosphereVao,
+                // })
+
+                // Detailed attribute buffer validation
+                const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
+                const maxVertexAttribs = gl.getParameter(gl.MAX_VERTEX_ATTRIBS)
+                const attributes = []
+
+                for(let loc = 0; loc < maxVertexAttribs; loc++) {
+                    const enabled = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_ENABLED)
+                    if(!enabled) continue
+
+                    const buffer = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING)
+                    const size = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_SIZE)
+                    const type = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_TYPE)
+                    const stride = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_STRIDE)
+                    const offset = gl.getVertexAttribOffset(loc, gl.VERTEX_ATTRIB_ARRAY_POINTER)
+                    const divisor = gl.getVertexAttrib(loc, gl.VERTEX_ATTRIB_ARRAY_DIVISOR)
+
+                    let bufferBytes = -1
+                    if(buffer) {
+                        gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+                        bufferBytes = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
+                    }
+
+                    const componentBytes =
+                        type === gl.FLOAT || type === gl.INT || type === gl.UNSIGNED_INT
+                            ? 4
+                            : type === gl.SHORT || type === gl.UNSIGNED_SHORT
+                                ? 2
+                                : 1
+
+                    const elementBytes = size * componentBytes
+                    const maxElementIndex = divisor === 0 ? this.sphereMaxIndex : Math.max(0, instanceCount - 1)
+                    const effectiveStride = stride || elementBytes
+                    const requiredBytes = offset + maxElementIndex * effectiveStride + elementBytes
+
+                    attributes.push({
+                        loc,
+                        enabled,
+                        size,
+                        type,
+                        stride,
+                        offset,
+                        divisor,
+                        bufferBytes,
+                        requiredBytes,
+                        tooSmall: bufferBytes >= 0 && bufferBytes < requiredBytes,
+                        bufferIsInstanceBuffer: buffer === this.instanceBuffer,
+                    })
+                }
+
+                // Restore the previous ARRAY_BUFFER binding
+                gl.bindBuffer(gl.ARRAY_BUFFER, previousArrayBuffer)
+
+                // if(attributes.some(a => a.tooSmall)) {
+                //     console.table(attributes)
+                // }
+
+                // Drain any pre-existing GL errors before this specific draw
+                let preError = gl.getError()
+                while(preError !== gl.NO_ERROR) {
+                    console.warn("[GL error before atmosphere draw]", preError)
+                    preError = gl.getError()
+                }
+
+                gl.drawElementsInstanced(
+                    gl.TRIANGLES,
+                    this.sphereIndexCount,
+                    this.sphereIndexType,
+                    0,
+                    instanceCount
+                )
+
+                // Check immediately after this exact draw
+                const postError = gl.getError()
+
+                console.log("[Atmosphere draw result]", {
+                    instanceCount,
+                    indexCount: this.sphereIndexCount,
+                    indexType: this.sphereIndexType,
+                    maxIndex: this.sphereMaxIndex,
+                    postError,
+                    failed: postError !== gl.NO_ERROR,
+                })
+
+                // Include the active VAO and buffers in that same log
+                console.log("[Atmosphere draw bindings]", {
+                    vaoMatches:
+                        gl.getParameter(gl.VERTEX_ARRAY_BINDING) === this.atmosphereVao,
+
+                    indexBufferMatches:
+                        gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING) ===
+                        this.sphereIndexBuffer,
+
+                    vertexBufferBytes: this.sphereVertexBuffer
+                        ? (() => {
+                            const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+                            gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereVertexBuffer);
+                            const bytes = gl.getBufferParameter(
+                                gl.ARRAY_BUFFER,
+                                gl.BUFFER_SIZE
+                            );
+                            gl.bindBuffer(gl.ARRAY_BUFFER, previous);
+                            return bytes;
+                        })()
+                        : -1,
+                })
             }
         } finally {
             // Restore GL state
             gl.depthMask(depthMaskWasEnabled);
-            if (depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
-            if (blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
-            if (cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+            if(depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+            if(blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND);
+            if(cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
             gl.cullFace(currentCullFaceMode);
-            
+
             // Restore blend factors and equations
             gl.blendFuncSeparate(
                 previousBlendSrcRGB,
@@ -528,7 +647,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 previousBlendEquationRGB,
                 previousBlendEquationAlpha
             );
-            
+
             gl.useProgram(currentProgram);
             // Restore separate read/draw framebuffer bindings
             gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, previousDrawFramebuffer);
@@ -542,11 +661,19 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         }
     }
 
-    private rebindInstanceBufferToVao(gl: WebGL2RenderingContext): void {
+    private rebindInstanceBufferToVao(gl: WebGL2RenderingContext, expectedInstanceCount: number): void {
         if(!this.instanceBuffer || !this.atmosphereVao) return
         const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
         gl.bindVertexArray(this.atmosphereVao)
         gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+
+        // Verify buffer has enough capacity for the draw call
+        const bufferSize = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
+        const requiredSize = expectedInstanceCount * INSTANCE_STRIDE * 4
+        if(bufferSize < requiredSize) {
+            throw new Error(`Instance buffer too small: ${bufferSize} bytes, need ${requiredSize} bytes for ${expectedInstanceCount} instances`)
+        }
+
         const instanceStride = INSTANCE_STRIDE * 4
         const modelLoc = this.shader!.attribs.instanceModel
         const normalMatrixLoc = this.shader!.attribs.instanceNormalMatrix
@@ -564,21 +691,21 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         if(count === 0) {
             return { buffer: new Float32Array(0), used: new Float32Array(0) }
         }
-        
+
         const totalFloats = count * INSTANCE_STRIDE
-        
-        if (totalFloats > MAX_INSTANCE_FLOATS) {
+
+        if(totalFloats > MAX_INSTANCE_FLOATS) {
             throw new Error(`Atmosphere batch exceeds max floats (${MAX_INSTANCE_FLOATS}): ${totalFloats}`)
         }
-        
+
         const grown = growFloatPool(destination, totalFloats, this.INITIAL_ATMOSPHERE_CAPACITY * INSTANCE_STRIDE, MAX_INSTANCE_FLOATS)
-        
+
         // Copy directly from classified array without intermediate allocation
         for(let i = 0; i < count; i++) {
             const offset = classified[start + i].inst.offset
             grown.set(this.sphereInstancePool!.subarray(offset, offset + INSTANCE_STRIDE), i * INSTANCE_STRIDE)
         }
-        
+
         return { buffer: grown, used: grown.subarray(0, totalFloats) }
     }
 
@@ -587,6 +714,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     private sphereIndexBuffer: WebGLBuffer | null = null
     private sphereIndexCount = 0
     private sphereIndexType = 0
+    private sphereMaxIndex = 0
     private readonly INITIAL_ATMOSPHERE_CAPACITY = 256
     private sphereInstancePool: Float32Array | null = null
     private outsideBatchBuffer: Float32Array = new Float32Array(0)
@@ -608,61 +736,169 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         if(!this.engine) {
             throw new Error("WebGL not available")
         }
+        // Guard against double initialization
+        if(
+            this.shader ||
+            this.atmosphereVao ||
+            this.sphereVertexBuffer ||
+            this.sphereIndexBuffer ||
+            this.instanceBuffer
+        ) {
+            throw new Error("Atmosphere renderer already initialized")
+        }
 
         this.initCanvases()
         const gl = this.initContext()
 
-        this.shader = createAtmosphereShaderProgram(gl)
-
         try {
+            this.shader = createAtmosphereShaderProgram(gl)
+
             this.glCanvas.style.position = "absolute"
             this.glCanvas.style.top = "0"
             this.glCanvas.style.left = "0"
             this.glCanvas.style.zIndex = "0"
-            const canvasWidth = this.glCanvas.width
-            const canvasHeight = this.glCanvas.height
-            this.glCanvas.width = canvasWidth
-            this.glCanvas.height = canvasHeight
             this.glCanvas.style.pointerEvents = "none"
 
             this.initBuffers()
 
             this.sphereInstancePool = new Float32Array(this.INITIAL_ATMOSPHERE_CAPACITY * INSTANCE_STRIDE)
-        } catch(e) {
-            // Cleanup shader on initialization failure
-            if(this.shader) {
-                gl.deleteProgram(this.shader.program)
-                this.shader = null
-            }
-            throw e
+        } catch(error) {
+            this.disposeGpuResources(gl)
+            throw error
         }
+    }
+
+    private disposeGpuResources(gl: WebGL2RenderingContext): void {
+        if(this.atmosphereVao) {
+            gl.deleteVertexArray(this.atmosphereVao)
+            this.atmosphereVao = null
+        }
+        // instanceBuffer is owned by WebGLBaseRenderer - use base cleanup method
+        this.disposeInstanceBuffer()
+        if(this.sphereVertexBuffer) {
+            gl.deleteBuffer(this.sphereVertexBuffer)
+            this.sphereVertexBuffer = null
+        }
+        if(this.sphereIndexBuffer) {
+            gl.deleteBuffer(this.sphereIndexBuffer)
+            this.sphereIndexBuffer = null
+        }
+        if(this.shader) {
+            gl.deleteProgram(this.shader.program)
+            this.shader = null
+        }
+        this.atmosphereInstanceBufferCapacity = 0
+        this.sphereIndexCount = 0
+        this.sphereIndexType = 0
+
+        // Release CPU-side allocations
+        this.sphereInstancePool = null
+        this.outsideBatchBuffer = new Float32Array(0)
+        this.insideBatchBuffer = new Float32Array(0)
+        this.pendingInstances.length = 0
+
+        this._skyColorByEntity.clear()
+        this._transmittanceApproxByEntity.clear()
+
+        this._cachedTransmittance = 1.0
+        this._cachedSkyColor = [1.0, 1.0, 1.0]
+        this._cachedHeight = 0.0
+
+        this._capacityWarningIssued = false
+
+        // Clear framebuffer reference (externally owned, don't delete)
+        this.hdrFramebuffer = null
+
+        // Mark as uninitialized to allow re-initialization after failure
+        this.gl = null
     }
 
     private initBuffers() {
         if(!this.gl) {
-            return
+            throw new Error("WebGL context not initialized")
+        }
+        if(!this.shader) {
+            throw new Error("Atmosphere shader not initialized")
+        }
+
+        const { position, normal, instanceModel, instanceNormalMatrix } = this.shader.attribs
+        // Validate ALL required instance attribute locations to avoid WebGL errors from enableVertexAttribArray(-1)
+        // Check for missing, overlapping, or out-of-range attributes
+        const maxVertexAttribs = this.gl.getParameter(this.gl.MAX_VERTEX_ATTRIBS)
+        if(!Number.isInteger(maxVertexAttribs) || maxVertexAttribs < 15) {
+            throw new Error("Insufficient vertex attribute capacity for atmosphere renderer")
+        }
+        const expandedAttribs = [
+            position,
+            normal,
+            ...Array.from({ length: 4 }, (_, i) => instanceModel + i),
+            ...Array.from({ length: 3 }, (_, i) => instanceNormalMatrix + i),
+            this.shader.attribs.instanceLightDir,
+            this.shader.attribs.instanceLightColor,
+            this.shader.attribs.instanceAtmosParams,
+            this.shader.attribs.instanceSkyColor,
+            this.shader.attribs.instanceMieParams,
+            this.shader.attribs.instancePlanetCenter,
+        ]
+
+        if(
+            expandedAttribs.some(loc => !Number.isInteger(loc) || loc < 0 || loc >= maxVertexAttribs) ||
+            new Set(expandedAttribs).size !== expandedAttribs.length
+        ) {
+            throw new Error("Atmosphere shader has missing, overlapping, or out-of-range attributes")
         }
 
         const { indices, normals, positions } = createSphereMesh(4)
 
+        // // Validate mesh data
+        // console.log("[Atmosphere mesh raw]", {
+        //     positions: positions.length,
+        //     normals: normals.length,
+        //     positionVertices: positions.length / 3,
+        //     normalVertices: normals.length / 3,
+        //     indices: indices.length,
+        //     maxIndex: Math.max(...indices),
+        //     expectedVertexBytes: (positions.length / 3) * 24,
+        // })
+
+        if(positions.length !== normals.length) {
+            throw new Error("Sphere mesh position and normal counts don't match")
+        }
         const vertexCount = positions.length / 3
+        if(!Number.isInteger(vertexCount)) {
+            throw new Error("Sphere mesh vertex count not integer")
+        }
+        if(vertexCount < 4) {
+            throw new Error("Sphere mesh has too few vertices")
+        }
+
         const interleaved = new Float32Array(vertexCount * 6)
         for(let i = 0; i < vertexCount; i++) {
-            const base = i * 6
-            const posBase = i * 3
+            const src = i * 3
+            const dst = i * 6
 
-            interleaved[base + 0] = positions[posBase + 0]
-            interleaved[base + 1] = positions[posBase + 1]
-            interleaved[base + 2] = positions[posBase + 2]
-            interleaved[base + 3] = normals[posBase + 0]
-            interleaved[base + 4] = normals[posBase + 1]
-            interleaved[base + 5] = normals[posBase + 2]
+            interleaved[dst + 0] = positions[src + 0]
+            interleaved[dst + 1] = positions[src + 1]
+            interleaved[dst + 2] = positions[src + 2]
+            interleaved[dst + 3] = normals[src + 0]
+            interleaved[dst + 4] = normals[src + 1]
+            interleaved[dst + 5] = normals[src + 2]
         }
+
+        if(interleaved.byteLength !== vertexCount * 24) {
+            throw new Error(`Sphere vertex buffer size mismatch: expected ${vertexCount * 24}, got ${interleaved.byteLength}`)
+        }
+
+        // console.log("[Atmosphere mesh interleaved]", {
+        //     vertexCount,
+        //     interleavedFloats: interleaved.length,
+        //     interleavedBytes: interleaved.byteLength,
+        //     expectedBytes: vertexCount * 24,
+        // })
 
         // Save previous GL state for restoration
         const previousVao = this.gl.getParameter(this.gl.VERTEX_ARRAY_BINDING)
         const previousArrayBuffer = this.gl.getParameter(this.gl.ARRAY_BUFFER_BINDING)
-        const previousElementArrayBuffer = this.gl.getParameter(this.gl.ELEMENT_ARRAY_BUFFER_BINDING)
 
         let vertexBuffer: WebGLBuffer | null = null
         let indexBuffer: WebGLBuffer | null = null
@@ -670,10 +906,25 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         let vao: WebGLVertexArrayObject | null = null
 
         try {
+            // Create and bind atmosphere VAO FIRST - all subsequent buffer bindings will be captured in this VAO
+            vao = this.gl.createVertexArray()
+            if(!vao) throw new Error("Failed to create atmosphere VAO")
+            this.gl.bindVertexArray(vao)
+
             vertexBuffer = this.gl.createBuffer()
             if(!vertexBuffer) throw new Error("Failed to create sphere vertex buffer")
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, vertexBuffer)
             this.gl.bufferData(this.gl.ARRAY_BUFFER, interleaved, this.gl.STATIC_DRAW)
+
+            // console.log("[Sphere GPU buffer]", {
+            //     uploadedBytes: this.gl.getBufferParameter(this.gl.ARRAY_BUFFER, this.gl.BUFFER_SIZE),
+            // })
+
+            // Validate uploaded vertex buffer
+            const uploadedBytes = this.gl.getBufferParameter(this.gl.ARRAY_BUFFER, this.gl.BUFFER_SIZE)
+            if(uploadedBytes !== interleaved.byteLength) {
+                throw new Error(`Sphere vertex upload mismatch: expected ${interleaved.byteLength}, got ${uploadedBytes}`)
+            }
 
             indexBuffer = this.gl.createBuffer()
             if(!indexBuffer) throw new Error("Failed to create sphere index buffer")
@@ -682,12 +933,23 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             this.sphereIndexCount = indices.length
             this.sphereIndexType = indices instanceof Uint32Array ? this.gl.UNSIGNED_INT : this.gl.UNSIGNED_SHORT
 
+            // Geometry diagnostics
+            let maxIndex = 0
+            for(let i = 0; i < indices.length; i++) {
+                if(indices[i] > maxIndex) maxIndex = indices[i]
+            }
+            this.sphereMaxIndex = maxIndex
+            // console.log("[Atmosphere geometry]", {
+            //     vertexCount,
+            //     maxIndex,
+            //     indexCount: indices.length,
+            //     indexBufferBytes: indices.byteLength,
+            //     vertexBufferBytes: interleaved.byteLength,
+            //     indicesValid: maxIndex < vertexCount,
+            // })
+
             instanceBuffer = this.gl.createBuffer()
             if(!instanceBuffer) throw new Error("Failed to create instance buffer")
-
-            vao = this.gl.createVertexArray()
-            if(!vao) throw new Error("Failed to create atmosphere VAO")
-            this.gl.bindVertexArray(vao)
 
             // Bind vertex buffer and configure position/normal attributes
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, vertexBuffer)
@@ -696,9 +958,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             this.gl.vertexAttribPointer(this.shader!.attribs.position, 3, this.gl.FLOAT, false, stride, 0)
             this.gl.enableVertexAttribArray(this.shader!.attribs.normal)
             this.gl.vertexAttribPointer(this.shader!.attribs.normal, 3, this.gl.FLOAT, false, stride, 3 * 4)
-
-            // Bind index buffer
-            this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
 
             // Configure instance attributes with instance buffer already bound
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, instanceBuffer)
@@ -715,17 +974,17 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             this.atmosphereVao = vao
 
         } catch(e) {
-            // Cleanup on failure
-            if(vertexBuffer) this.gl.deleteBuffer(vertexBuffer)
-            if(indexBuffer) this.gl.deleteBuffer(indexBuffer)
-            if(instanceBuffer) this.gl.deleteBuffer(instanceBuffer)
+            // Cleanup on failure - VAO first (owns buffer bindings), then buffers
             if(vao) this.gl.deleteVertexArray(vao)
+            if(instanceBuffer) this.gl.deleteBuffer(instanceBuffer)
+            if(indexBuffer) this.gl.deleteBuffer(indexBuffer)
+            if(vertexBuffer) this.gl.deleteBuffer(vertexBuffer)
             throw e
         } finally {
             // Restore previous GL bindings
+            // ELEMENT_ARRAY_BUFFER is VAO state; restoring previous VAO restores it automatically
             this.gl.bindVertexArray(previousVao)
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, previousArrayBuffer)
-            this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, previousElementArrayBuffer)
         }
     }
 
@@ -769,17 +1028,17 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     }
 
     removeFromEngine(): this {
-        if(this.gl) {
-            if(this.shader) this.gl.deleteProgram(this.shader.program)
-            if(this.sphereVertexBuffer) this.gl.deleteBuffer(this.sphereVertexBuffer)
-            if(this.atmosphereVao) this.gl.deleteVertexArray(this.atmosphereVao)
-            if(this.sphereIndexBuffer) this.gl.deleteBuffer(this.sphereIndexBuffer)
-            // instanceBuffer is owned by WebGLBaseRenderer
+        try {
+            if(this.gl) {
+                this.disposeGpuResources(this.gl)
+            }
+        } finally {
+            super.removeFromEngine()
         }
-        return super.removeFromEngine()
+        return this
     }
 
-// Getters for surface-atmosphere integration
+    // Getters for surface-atmosphere integration
     private _cachedTransmittance = 1.0
     private _cachedSkyColor = [1.0, 1.0, 1.0]
     private _cachedHeight = 0.0
@@ -806,7 +1065,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         return this._cachedHeight
     }
 
-// Update cached atmosphere properties for surface integration
+    // Update cached atmosphere properties for surface integration
     // Note: This cache computes a VERTICAL optical-depth approximation (exp(-thickness/scaleHeight * rayleigh)),
     // which is a rough estimate of atmospheric transmittance for vertical paths.
     // The actual atmosphere shader uses directional ray-marching for light transmittance,
@@ -824,13 +1083,13 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         this._cachedTransmittance = 1.0
         this._cachedSkyColor = [1.0, 1.0, 1.0]
         this._cachedHeight = 0.0
-        
+
         // Build cache from ALL registered atmosphere nodes, not just those that fit in GPU instance limit
         const allAtmosphereNodes = this.nodes
-        
+
         this._transmittanceApproxByEntity.clear()
         this._skyColorByEntity.clear()
-        
+
         if(!allAtmosphereNodes.length) {
             return
         }
@@ -844,18 +1103,18 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         for(const node of allAtmosphereNodes) {
             const entityId = node.entity.id
             const atmosphere = node.atmosphere
-            
+
             // Compute per-entity transmittance approximation
             // Atmosphere params: thickness, planetRadius, rayleigh, scaleHeight
             const thickness = Number.isFinite(atmosphere.thickness) ? Math.max(0, atmosphere.thickness) : 0
-            
+
             // Skip zero-thickness atmospheres in cache (consistent with rendering)
-            if (thickness <= 0) {
+            if(thickness <= 0) {
                 this._transmittanceApproxByEntity.set(entityId, 1.0)
                 this._skyColorByEntity.set(entityId, [1.0, 1.0, 1.0])
                 continue
             }
-            
+
             // Validate and parse sky color for active atmospheres
             const linearSkyColor = parseSkyColor(atmosphere.skyColor)
 
@@ -864,7 +1123,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
             const verticalOpticalDepth = (thickness / scaleHeight) * rayleigh
             const transmittance = Math.exp(-verticalOpticalDepth)
-            
+
             this._transmittanceApproxByEntity.set(entityId, transmittance)
             this._skyColorByEntity.set(entityId, linearSkyColor)
 
@@ -882,14 +1141,14 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         if(firstActiveNode) {
             const legacyAtmosphere = firstActiveNode.atmosphere
             const legacyThickness = Number.isFinite(legacyAtmosphere.thickness) ? Math.max(0, legacyAtmosphere.thickness) : 0
-            
+
             this._cachedSkyColor = firstActiveLinearSkyColor
             this._cachedHeight = firstActiveScaleHeight
             const legacyVerticalOpticalDepth = (legacyThickness / firstActiveScaleHeight) * firstActiveRayleigh
-this._cachedTransmittance = Math.exp(-legacyVerticalOpticalDepth)
+            this._cachedTransmittance = Math.exp(-legacyVerticalOpticalDepth)
         }
     }
-    
+
     constructor(viewport: ViewportSystem) {
         super(
             viewport,

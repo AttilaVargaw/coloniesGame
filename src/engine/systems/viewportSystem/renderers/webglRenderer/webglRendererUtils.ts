@@ -38,8 +38,11 @@ export function bindPageTexture(
     if(effectivePage !== lastPage) {
         gl.activeTexture(gl.TEXTURE0 + unit)
         gl.bindTexture(gl.TEXTURE_2D, texture)
-        if(uniform) gl.uniform1i(uniform, unit)
     }
+
+    // Sampler uniform belongs to the active shader program; update even if page didn't change
+    // (e.g., after shader switch)
+    if(uniform) gl.uniform1i(uniform, unit)
 
     return effectivePage
 }
@@ -114,16 +117,10 @@ export function uploadInstanceBatch(
                 throw new Error(`Buffer allocation failed: requested ${byteLength} bytes, got ${allocatedSize}`)
             }
 
-            newCapacity = byteLength
+            newCapacity = allocatedSize
         } else if(byteLength > 0) {
-            // Buffer has enough capacity - always use bufferData for reliability
-            // (bufferSubData can fail with INVALID_OPERATION if buffer was created differently)
-            gl.bufferData(gl.ARRAY_BUFFER, batch, gl.STREAM_DRAW)
-            // Verify the buffer was allocated to at least the requested size
-            const allocatedSize = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
-            if(allocatedSize < byteLength) {
-                throw new Error(`Buffer upload failed: requested ${byteLength} bytes, got ${allocatedSize}`)
-            }
+            // Buffer has enough capacity - use bufferSubData to preserve allocation
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch)
         }
 
         return { buffer: buf, capacity: newCapacity }

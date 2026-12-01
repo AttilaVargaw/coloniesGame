@@ -16,7 +16,6 @@ import { mat4, vec3 } from "gl-matrix"
 import chroma from "chroma-js"
 import {
     setupInstancedAttrib,
-    resetInstancedAttrib,
     bindPageTexture,
     uploadInstanceBatch,
 } from "./webglRendererUtils"
@@ -50,6 +49,7 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
     private shader: ShaderProgram<DiskAttribs, DiskUniforms> | null = null
     private quadBuffer: WebGLBuffer | null = null
     private indexBuffer: WebGLBuffer | null = null
+    private vao: WebGLVertexArrayObject | null = null
     private indexCount = 0
     private atlas!: WebGLTextureAtlas
     protected instanceBuffer: WebGLBuffer | null = null
@@ -71,13 +71,8 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
         gl.enable(gl.BLEND)
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer!)
-        gl.enableVertexAttribArray(this.shader.attribs.position)
-        gl.vertexAttribPointer(this.shader.attribs.position, 2, gl.FLOAT, false, 16, 0)
-        gl.enableVertexAttribArray(this.shader.attribs.texCoord)
-        gl.vertexAttribPointer(this.shader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
-
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer!)
+        // Bind VAO - captures all vertex/index buffer bindings and attribute config
+        gl.bindVertexArray(this.vao)
 
         const { fx, fy, fz } = camera.viewBasis
         const cam = camera.cameraPosition
@@ -151,32 +146,45 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
             this.instanceBuffer = upload.buffer
             this.instanceBufferCapacity = upload.capacity
 
+            // Explicitly bind instance buffer before configuring its attributes
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+
             const stride = floatsPerInstance * 4
             setupInstancedAttrib(gl, this.shader.attribs.instanceModel, 4, 0, stride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 1, 4, 4 * 4, stride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 2, 4, 8 * 4, stride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 3, 4, 12 * 4, stride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceColor, 3, 16 * 4, stride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceUV, 4, 19 * 4, stride)
+            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 1, 4, 16, stride)
+            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 2, 4, 32, stride)
+            setupInstancedAttrib(gl, this.shader.attribs.instanceModel + 3, 4, 48, stride)
+            setupInstancedAttrib(gl, this.shader.attribs.instanceColor, 3, 64, stride)
+            setupInstancedAttrib(gl, this.shader.attribs.instanceUV, 4, 76, stride)
 
             lastPage = bindPageTexture(gl, textures, page, 0, this.shader.uniforms.ringTexture, lastPage)
             gl.uniform1f(this.shader.uniforms.innerRadiusRatio, items[0].innerRadius / items[0].outerRadius)
 
+            // Drain any pre-existing GL errors before this specific draw
+            let preError = gl.getError()
+            while(preError !== gl.NO_ERROR) {
+                console.warn("[Disk pre-draw GL error]", preError)
+                preError = gl.getError()
+            }
+
             gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0, items.length)
+
+            // Check immediately after this exact draw
+            const postError = gl.getError()
+            console.log("[Disk draw result]", {
+                instanceCount: items.length,
+                indexCount: this.indexCount,
+                indexType: gl.UNSIGNED_SHORT,
+                postError,
+                failed: postError !== gl.NO_ERROR,
+            })
         }
 
+        // Unbind VAO and restore GL state
+        gl.bindVertexArray(null)
         gl.disable(gl.DEPTH_TEST)
         gl.depthMask(true)
         gl.disable(gl.BLEND)
-
-        resetInstancedAttrib(gl, this.shader.attribs.instanceModel)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceModel + 1)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceModel + 2)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceModel + 3)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceColor)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceUV)
-        gl.disableVertexAttribArray(this.shader.attribs.position)
-        gl.disableVertexAttribArray(this.shader.attribs.texCoord)
     }
 
     private collectInstances(camera: Camera): RingInstance[] {
@@ -255,23 +263,44 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
         ])
         const indices = new Uint16Array([0, 1, 2, 2, 1, 3])
 
-        this.quadBuffer = gl.createBuffer()!
+        // Create and configure VAO FIRST - captures all buffer bindings and attribute config
+        this.vao = gl.createVertexArray()
+        if(!this.vao) throw new Error("Failed to create disk VAO")
+        gl.bindVertexArray(this.vao)
+
+        this.quadBuffer = gl.createBuffer()
+        if(!this.quadBuffer) throw new Error("Failed to create disk vertex buffer")
         gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer)
         gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
 
-        this.indexBuffer = gl.createBuffer()!
+        this.indexBuffer = gl.createBuffer()
+        if(!this.indexBuffer) throw new Error("Failed to create disk index buffer")
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indexBuffer)
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
 
         this.indexCount = indices.length
 
-        this.instanceBuffer = gl.createBuffer()!
+        // Configure vertex attributes within VAO
+        gl.enableVertexAttribArray(this.shader!.attribs.position)
+        gl.vertexAttribPointer(this.shader!.attribs.position, 2, gl.FLOAT, false, 16, 0)
+        gl.enableVertexAttribArray(this.shader!.attribs.texCoord)
+        gl.vertexAttribPointer(this.shader!.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
+
+        this.instanceBuffer = gl.createBuffer()
+        if(!this.instanceBuffer) throw new Error("Failed to create instance buffer")
         this.instanceBufferCapacity = 0
     }
 
     removeFromEngine(): this {
         if(this.gl) {
             if(this.shader) this.gl.deleteProgram(this.shader.program)
+            if(this.vao) {
+                this.gl.deleteVertexArray(this.vao)
+                this.vao = null
+            }
             if(this.quadBuffer) {
                 this.gl.deleteBuffer(this.quadBuffer)
                 this.quadBuffer = null

@@ -673,13 +673,15 @@ void main() {
     vec3 lightDir = normalize(vLightDir);
     float u = 0.5 + atan(geometricNormal.z, geometricNormal.x) * 0.15915494309; // 1/(2*PI)
     float v = 0.5 + asin(geometricNormal.y) * 0.31830988618; // 1/PI
-    float spunU = fract(u - vRotationAngle * 0.15915494309); // 1/(2*PI)
-    
-    // Local UV (longitude/latitude) for derivatives and texture coordinates
-    // spunU is fract(u - rotation), avoiding the atan branch cut at the longitude seam
-    vec2 localUV = vec2(spunU, v) * vTexScale;
-    
+    float unwrappedU = u - vRotationAngle * 0.15915494309; // 1/(2*PI)
+    float spunU = fract(unwrappedU);
+
+// Unwrapped UV for derivative calculations (cotangent frame, normal mapping)
+    vec2 derivativeUV = vec2(unwrappedU, v) * vTexScale;
+    // Sphere UV for terrain shadows (unwrapped, unscaled)
+    vec2 sphereUV = vec2(unwrappedU, v);
     // Wrapped UV for texture sampling
+    vec2 localUV = vec2(spunU, v) * vTexScale;
     vec2 texCoord = localUV + vTexOffset;
 
     vec3 viewDir = normalize(uCameraPosition - vWorldPos);
@@ -697,31 +699,11 @@ void main() {
         return;
     }
 
-    // Sample textures (batch sampling to help GPU texture cache)
+    // Sample day texture (shared for stars and planets)
     vec3 dayColor = texture(uTexture, texCoord).rgb;
-    vec3 nightColor = texture(uNightTexture, texCoord).rgb;
-    float roughness = texture(uRoughness, texCoord).r;
-    
-    // Sample normal map and renormalize (mipmap interpolation breaks unit length)
-    // Conditionally disabled via debug flag
-    vec3 normalMapSample = uShowNormalMap > 0.5 
-        ? normalize(texture(uNormalMap, texCoord).rgb * 2.0 - 1.0) 
-        : vec3(0.0, 0.0, 1.0);
-    
-    // Perturb normal using cotangent frame (consistent tangent space)
-    // Use local UV (spunU, v) for stable derivatives across seams
-    // Normal map strength of 1.0 for full effect, 0.0 for flat
-    float normalStrength = 1.0;
-    vec3 mappedNormal = perturbNormal(geometricNormal, vWorldPos, localUV, normalMapSample, normalStrength);
-
-    // Blend between geometric and mapped normal
-    // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
-    // We want mapped normal on lit hemisphere (NdotL > 0), geometric on night side
-    // Only blend when normal map is enabled
-    float normalBlend = uShowNormalMap > 0.5 ? smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL) : 0.0;
-    vec3 normal = normalize(mix(geometricNormal, mappedNormal, normalBlend));
 
     if(vEmissive > 0.5) {
+        // STAR BRANCH: only star-specific calculations
         vec3 color = dayColor;
         
         // Star intrinsic glow effects (limb glow, core glow, HDR scaling)
@@ -750,7 +732,34 @@ void main() {
         color *= 4.0;
         
         fragColor = vec4(mix(color, color * uTintColor, uTintAlpha), 1.0);
-} else {
+    } else {
+        // PLANET BRANCH: all planet-specific calculations
+        
+        // Sample planet-only textures
+        vec3 nightColor = texture(uNightTexture, texCoord).rgb;
+        float roughness = texture(uRoughness, texCoord).r;
+        
+        // Initialize normal to geometric normal (default when normal mapping disabled)
+        vec3 normal = geometricNormal;
+        
+        // Normal mapping: only calculate when enabled
+        if(uShowNormalMap > 0.5) {
+            // Sample normal map and renormalize (mipmap interpolation breaks unit length)
+            vec3 normalMapSample = normalize(texture(uNormalMap, texCoord).rgb * 2.0 - 1.0);
+            
+            // Perturb normal using cotangent frame (consistent tangent space)
+            // Use derivativeUV (unwrapped UV) for stable derivatives across seams
+            // Normal map strength of 1.0 for full effect, 0.0 for flat
+            float normalStrength = 1.0;
+            vec3 mappedNormal = perturbNormal(geometricNormal, vWorldPos, derivativeUV, normalMapSample, normalStrength);
+            
+            // Blend between geometric and mapped normal
+            // smoothstep(edge0, edge1, x) returns 0 for x <= edge0, 1 for x >= edge1
+            // We want mapped normal on lit hemisphere (NdotL > 0), geometric on night side
+            float normalBlend = smoothstep(-TERMINATOR_WIDTH, TERMINATOR_WIDTH, NdotL);
+            normal = normalize(mix(geometricNormal, mappedNormal, normalBlend));
+        }
+        
         float diff = max(0.0, NdotL);
         float VdotN = max(dot(viewDir, geometricNormal), 0.0);
         
@@ -800,8 +809,7 @@ void main() {
         // Terrain self-shadowing from height map
         // Returns visibility in [0, 1] where 1 = fully lit, 0 = fully shadowed
         // Only applies on lit hemisphere (NdotL > 0)
-        // Local UV (longitude/latitude) for correct shadow marching
-        vec2 localUV = vec2(spunU, v);
+        // derivativeUV (unwrapped UV) for correct shadow marching across seams
         
         // Initialize shadow parameters (validate once)
         float planetRadius = max(vPlanetRadius, 1e-4);
@@ -817,7 +825,7 @@ void main() {
             // Sample height map only if shadows are needed
             vec4 heightMapSample = texture(uHeightMap, texCoord);
             
-            terrainShadow = calculateTerrainShadow(geometricNormal, lightDir, heightMapSample, localUV, vTexScale, vTexOffset, planetRadius, terrainReliefScale, shadowQuality);
+terrainShadow = calculateTerrainShadow(geometricNormal, lightDir, heightMapSample, sphereUV, vTexScale, vTexOffset, planetRadius, terrainReliefScale, shadowQuality);
         }
         
         // Energy-conserving diffuse using MAPPED normal for surface detail
@@ -845,11 +853,14 @@ void main() {
         float atmosphereT = clamp(uAtmosphereTransmittance, 0.0, 1.0);
         directLighting *= atmosphereT;
         
+        // Store direct lighting for cloud shadow application
+        vec3 directLightingFinal = directLighting;
+        
         // Base color: ambient + direct lighting
         // Direct lighting now has soft terminator; ambient remains constant
-        vec3 color = ambient + directLighting;
+        vec3 color = ambient + directLightingFinal;
         
-// TERMINATOR_WIDTH controls the transition width in NdotL space
+        // TERMINATOR_WIDTH controls the transition width in NdotL space
         // Used for night texture, normal mapping, clouds, and SSS
         
         // Night side: emissive city-light overlay on unlit hemisphere
@@ -875,7 +886,7 @@ void main() {
         vec3 cityEmission = nightColor * nightMask * brightnessMask * CITY_LIGHT_INTENSITY;
         
         // Add emissive city lights (before tone mapping for HDR/bloom)
-        color += cityEmission;
+        vec3 colorWithCity = color + cityEmission;
         
         if(vCloudPage > -0.5) {
             float cloudAlpha = texture(uCloudTexture, texCoord).a;
@@ -883,9 +894,10 @@ void main() {
             // Soft cloud edges - use smoothstep for feathering
             float cloudEdge = smoothstep(0.05, 0.3, cloudAlpha);
             
-            // Surface shadow from clouds
+            // Surface shadow from clouds - apply to direct lighting only
             float cloudShadow = clamp(cloudAlpha * 0.5 * diff, 0.0, 0.5);
-            color *= (1.0 - cloudShadow);
+            // Apply cloud shadow to direct lighting only, not ambient
+            directLightingFinal *= (1.0 - cloudShadow);
             
             // Cloud lighting
             // Use TERMINATOR_WIDTH for consistent transitions
@@ -929,6 +941,8 @@ void main() {
                 0.45
             );
             
+            // Recombine: ambient + shadowed direct lighting + city emission + clouds
+            color = ambient + directLightingFinal + cityEmission;
             color = mix(color, cloudColor, cloudBlend);
         }
 
