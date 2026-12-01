@@ -15,7 +15,6 @@ import { getAbsolute } from "@/engine/lib/getAbsolute"
 import chroma from "chroma-js"
 import {
     setupInstancedAttrib,
-    resetInstancedAttrib,
     bindPageTexture,
     growFloatPool,
     uploadInstanceBatch,
@@ -36,6 +35,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     private quadBuffer: WebGLBuffer | null = null
     private quadIndexBuffer: WebGLBuffer | null = null
     private quadIndexCount = 0
+    private vao: WebGLVertexArrayObject | null = null
     private atlas!: WebGLTextureAtlas
     private readonly atlasKeyMap = new WeakMap<object, string>()
     private nextTextureKey = 0
@@ -91,19 +91,66 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
         if(!this.gl) return
 
         this.instanceBuffer = this.gl.createBuffer()
+        if(!this.instanceBuffer) throw new Error("Failed to create instance buffer")
     }
 
     private initBuffers() {
         if(!this.gl) return
 
-        this.quadBuffer = this.gl.createBuffer()
-        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.quadBuffer)
-        this.gl.bufferData(this.gl.ARRAY_BUFFER, QUAD_VERTICES, this.gl.STATIC_DRAW)
+        // Save previous GL state for restoration
+        const previousVao = this.gl.getParameter(this.gl.VERTEX_ARRAY_BINDING)
+        const previousArrayBuffer = this.gl.getParameter(this.gl.ARRAY_BUFFER_BINDING)
+        const previousElementArrayBuffer = this.gl.getParameter(this.gl.ELEMENT_ARRAY_BUFFER_BINDING)
 
-        this.quadIndexBuffer = this.gl.createBuffer()
-        this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
-        this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, QUAD_INDICES, this.gl.STATIC_DRAW)
-        this.quadIndexCount = QUAD_INDICES.length
+        let quadBuffer: WebGLBuffer | null = null
+        let indexBuffer: WebGLBuffer | null = null
+        let vao: WebGLVertexArrayObject | null = null
+
+        try {
+            quadBuffer = this.gl.createBuffer()
+            if(!quadBuffer) throw new Error("Failed to create quad vertex buffer")
+            this.gl.bindBuffer(this.gl.ARRAY_BUFFER, quadBuffer)
+            this.gl.bufferData(this.gl.ARRAY_BUFFER, QUAD_VERTICES, this.gl.STATIC_DRAW)
+
+            indexBuffer = this.gl.createBuffer()
+            if(!indexBuffer) throw new Error("Failed to create quad index buffer")
+            this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
+            this.gl.bufferData(this.gl.ELEMENT_ARRAY_BUFFER, QUAD_INDICES, this.gl.STATIC_DRAW)
+            this.quadIndexCount = QUAD_INDICES.length
+
+            // Create and configure VAO
+            vao = this.gl.createVertexArray()
+            if(!vao) throw new Error("Failed to create rect VAO")
+            this.gl.bindVertexArray(vao)
+
+            // Bind vertex buffer and configure position/texCoord attributes
+            this.gl.bindBuffer(this.gl.ARRAY_BUFFER, quadBuffer)
+            const stride = 4 * 4
+            this.gl.enableVertexAttribArray(this.shader!.attribs.position)
+            this.gl.vertexAttribPointer(this.shader!.attribs.position, 2, this.gl.FLOAT, false, stride, 0)
+            this.gl.enableVertexAttribArray(this.shader!.attribs.texCoord)
+            this.gl.vertexAttribPointer(this.shader!.attribs.texCoord, 2, this.gl.FLOAT, false, stride, 2 * 4)
+
+            // Bind index buffer
+            this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
+
+            // All succeeded - assign to instance fields
+            this.quadBuffer = quadBuffer
+            this.quadIndexBuffer = indexBuffer
+            this.vao = vao
+
+        } catch(e) {
+            // Cleanup on failure
+            if(quadBuffer) this.gl.deleteBuffer(quadBuffer)
+            if(indexBuffer) this.gl.deleteBuffer(indexBuffer)
+            if(vao) this.gl.deleteVertexArray(vao)
+            throw e
+        } finally {
+            // Restore previous GL bindings
+            this.gl.bindVertexArray(previousVao)
+            this.gl.bindBuffer(this.gl.ARRAY_BUFFER, previousArrayBuffer)
+            this.gl.bindBuffer(this.gl.ELEMENT_ARRAY_BUFFER, previousElementArrayBuffer)
+        }
     }
 
     resize(width: number, height: number) {
@@ -210,8 +257,8 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
 
                 const starColorComponent = starEntity.getComponent(ColorComponent)
                 if(starColorComponent?.fill) {
-                    const [r, g, b] = chroma(starColorComponent.fill).rgb()
-                    starColor = [r / 255 * attenuation, g / 255 * attenuation, b / 255 * attenuation]
+                    const [sr, sg, sb] = chroma(starColorComponent.fill).rgb()
+                    starColor = [sr / 255 * attenuation, sg / 255 * attenuation, sb / 255 * attenuation]
                 }
             }
 
@@ -261,96 +308,109 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
 
         mat4.ortho(this.projection, 0, camera.cssWidth, camera.cssHeight, 0, -1, 1)
 
-        gl.useProgram(this.shader.program)
-        gl.uniformMatrix4fv(this.shader.uniforms.projection, false, this.projection)
-        gl.uniform3f(this.shader.uniforms.ambientColor, 0.03, 0.03, 0.05)
+        // Save previous GL state for restoration
+        const previousVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING)
+        const previousProgram = gl.getParameter(gl.CURRENT_PROGRAM)
+        const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
+        const previousElementArrayBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING)
+        const previousDepthTest = gl.isEnabled(gl.DEPTH_TEST)
+        const previousBlend = gl.isEnabled(gl.BLEND)
+        const previousDepthMask = gl.getParameter(gl.DEPTH_WRITEMASK)
+        const previousBlendSrc = gl.getParameter(gl.BLEND_SRC_RGB)
+        const previousBlendDst = gl.getParameter(gl.BLEND_DST_RGB)
+        const previousBlendEquation = gl.getParameter(gl.BLEND_EQUATION_RGB)
 
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer)
-        const stride = 4 * 4
-        gl.enableVertexAttribArray(this.shader.attribs.position)
-        gl.vertexAttribPointer(this.shader.attribs.position, 2, gl.FLOAT, false, stride, 0)
-        gl.enableVertexAttribArray(this.shader.attribs.texCoord)
-        gl.vertexAttribPointer(this.shader.attribs.texCoord, 2, gl.FLOAT, false, stride, 2 * 4)
+        try {
+            gl.useProgram(this.shader!.program)
+            gl.uniformMatrix4fv(this.shader!.uniforms.projection, false, this.projection)
+            gl.uniform3f(this.shader!.uniforms.ambientColor, 0.03, 0.03, 0.05)
 
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
+            // Bind VAO - captures all vertex/index buffer bindings and attribute config
+            gl.bindVertexArray(this.vao)
 
-        const instanceStride = 23 * 4
+            const instanceStride = 23 * 4
 
-        const groups = groupInstancesByPage(this.pendingInstances)
+            const groups = groupInstancesByPage(this.pendingInstances)
 
-        const sortedGroups = sortGroupsByDepth(groups)
+            const sortedGroups = sortGroupsByDepth(groups)
 
-        gl.enable(gl.DEPTH_TEST)
-        gl.enable(gl.BLEND)
-        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
-        gl.depthMask(false)
+            gl.enable(gl.DEPTH_TEST)
+            gl.enable(gl.BLEND)
+            // Premultiplied alpha blend mode
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+            gl.depthMask(false)
 
-        let _lastPage = -1
-        for(const [page, instances] of sortedGroups) {
-            instances.sort((a, b) => b.depth - a.depth)
+            let _lastPage = -1
+            for(const [page, instances] of sortedGroups) {
+                instances.sort((a, b) => b.depth - a.depth)
 
-            const totalFloats = instances.length * 23
-            this.rectBatchBuffer = growFloatPool(this.rectBatchBuffer, totalFloats, this.INITIAL_RECT_CAPACITY * 23)
-            const batch = this.rectBatchBuffer!.subarray(0, totalFloats)
-            for(let i = 0; i < instances.length; i++) {
-                batch.set(this.rectInstancePool!.subarray(instances[i].offset, instances[i].offset + 23), i * 23)
+                const totalFloats = instances.length * 23
+                this.rectBatchBuffer = growFloatPool(this.rectBatchBuffer, totalFloats, this.INITIAL_RECT_CAPACITY * 23)
+                const batch = this.rectBatchBuffer!.subarray(0, totalFloats)
+                for(let i = 0; i < instances.length; i++) {
+                    batch.set(this.rectInstancePool!.subarray(instances[i].offset, instances[i].offset + 23), i * 23)
+                }
+
+                const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.instanceBufferCapacity)
+                this.instanceBuffer = upload.buffer
+                this.instanceBufferCapacity = upload.capacity
+
+                // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
+                gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceTranslation, 2, 0, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceScale, 2, 2 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceRotation, 1, 4 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceTexOffset, 2, 5 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceTexScale, 2, 7 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceColor, 4, 9 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceTintColor, 3, 13 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceTintAlpha, 1, 16 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceLightDir, 3, 17 * 4, instanceStride)
+                setupInstancedAttrib(gl, this.shader!.attribs.instanceLightColor, 3, 20 * 4, instanceStride)
+
+                _lastPage = bindPageTexture(gl, this.atlas.getTextures(gl), page, 0, this.shader!.uniforms.texture, _lastPage)
+
+                // Drain any pre-existing GL errors before this specific draw
+                let preError = gl.getError()
+                while(preError !== gl.NO_ERROR) {
+                    console.warn("[Rect pre-draw GL error]", preError)
+                    preError = gl.getError()
+                }
+
+                gl.drawElementsInstanced(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0, instances.length)
+
+                // Check immediately after this exact draw
+                const postError = gl.getError()
+                console.log("[Rect draw result]", {
+                    instanceCount: instances.length,
+                    indexCount: this.quadIndexCount,
+                    indexType: gl.UNSIGNED_SHORT,
+                    postError,
+                    failed: postError !== gl.NO_ERROR,
+                })
             }
+        } finally {
+            // Restore GL state
+            gl.bindVertexArray(previousVao)
+            gl.useProgram(previousProgram)
+            gl.bindBuffer(gl.ARRAY_BUFFER, previousArrayBuffer)
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, previousElementArrayBuffer)
 
-            const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.instanceBufferCapacity)
-            this.instanceBuffer = upload.buffer
-            this.instanceBufferCapacity = upload.capacity
-
-            // Bind instance buffer for instance attribute setup (uploadInstanceBatch restores previous binding)
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
-
-            setupInstancedAttrib(gl, this.shader.attribs.instanceTranslation, 2, 0, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceScale, 2, 2 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceRotation, 1, 4 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceTexOffset, 2, 5 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceTexScale, 2, 7 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceColor, 4, 9 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceTintColor, 3, 13 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceTintAlpha, 1, 16 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceLightDir, 3, 17 * 4, instanceStride)
-            setupInstancedAttrib(gl, this.shader.attribs.instanceLightColor, 3, 20 * 4, instanceStride)
-
-            _lastPage = bindPageTexture(gl, this.atlas.getTextures(gl), page, 0, this.shader.uniforms.texture, _lastPage)
-
-            // Drain any pre-existing GL errors before this specific draw
-            let preError = gl.getError()
-            while(preError !== gl.NO_ERROR) {
-                console.warn("[Rect pre-draw GL error]", preError)
-                preError = gl.getError()
+            if(previousDepthTest) {
+                gl.enable(gl.DEPTH_TEST)
+            } else {
+                gl.disable(gl.DEPTH_TEST)
             }
-
-            gl.drawElementsInstanced(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0, instances.length)
-
-            // Check immediately after this exact draw
-            const postError = gl.getError()
-            console.log("[Rect draw result]", {
-                instanceCount: instances.length,
-                indexCount: this.quadIndexCount,
-                indexType: gl.UNSIGNED_SHORT,
-                postError,
-                failed: postError !== gl.NO_ERROR,
-            })
+            if(previousBlend) {
+                gl.enable(gl.BLEND)
+            } else {
+                gl.disable(gl.BLEND)
+            }
+            gl.depthMask(previousDepthMask)
+            gl.blendFuncSeparate(previousBlendSrc, previousBlendDst, previousBlendSrc, previousBlendDst)
+            gl.blendEquation(previousBlendEquation)
         }
-
-        gl.depthMask(true)
-        gl.disable(gl.DEPTH_TEST)
-        gl.disable(gl.BLEND)
-
-        //set state back
-        resetInstancedAttrib(gl, this.shader.attribs.instanceTranslation)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceScale)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceRotation)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceTexOffset)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceTexScale)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceColor)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceTintColor)
-        resetInstancedAttrib(gl, this.shader.attribs.instanceTintAlpha)
-        gl.disableVertexAttribArray(this.shader.attribs.position)
-        gl.disableVertexAttribArray(this.shader.attribs.texCoord)
     }
 
     protected getCullMargin(node: RectNode): number {
@@ -397,9 +457,22 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     removeFromEngine(): this {
         if(this.gl) {
             if(this.shader) this.gl.deleteProgram(this.shader.program)
-            if(this.quadBuffer) this.gl.deleteBuffer(this.quadBuffer)
-            if(this.quadIndexBuffer) this.gl.deleteBuffer(this.quadIndexBuffer)
-            if(this.instanceBuffer) this.gl.deleteBuffer(this.instanceBuffer)
+            if(this.vao) {
+                this.gl.deleteVertexArray(this.vao)
+                this.vao = null
+            }
+            if(this.quadBuffer) {
+                this.gl.deleteBuffer(this.quadBuffer)
+                this.quadBuffer = null
+            }
+            if(this.quadIndexBuffer) {
+                this.gl.deleteBuffer(this.quadIndexBuffer)
+                this.quadIndexBuffer = null
+            }
+            if(this.instanceBuffer) {
+                this.gl.deleteBuffer(this.instanceBuffer)
+                this.instanceBuffer = null
+            }
             if(this.atlas) this.atlas.dispose(this.gl)
         }
         this.parseColorCache.clear()

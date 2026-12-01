@@ -17,7 +17,6 @@ in vec3 aInstanceLightDir;
 in vec3 aInstanceLightColor;
 
 uniform mat4 uProjection;
-uniform sampler2D uTexture;
 uniform vec3 uAmbientColor;
 
 out vec2 vAtlasUV;
@@ -40,14 +39,14 @@ void main() {
     vAtlasUV = vec2(aTexCoord.x, aTexCoord.y) * aInstanceTexScale + aInstanceTexOffset;
     vColor = aInstanceColor;
     vTintColor = aInstanceTintColor;
-    vTintAlpha = aInstanceTintAlpha;
+    vTintAlpha = clamp(aInstanceTintAlpha, 0.0, 1.0);
     vLightDir = aInstanceLightDir;
     vLightColor = aInstanceLightColor;
     vAmbientColor = uAmbientColor;
 }`;
 
 export const FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
+precision highp float;
 
 in vec2 vAtlasUV;
 in vec4 vColor;
@@ -64,12 +63,23 @@ layout(location = 0) out vec4 fragColor;
 void main() {
     vec4 texColor = texture(uTexture, vAtlasUV);
     vec3 tinted = texColor.rgb * vColor.rgb;
-    tinted = mix(tinted, tinted * vTintColor, vTintAlpha);
+    tinted = mix(tinted, tinted * vTintColor, clamp(vTintAlpha, 0.0, 1.0));
 
-    float diff = max(0.0, dot(vec3(0.0, 0.0, 1.0), vLightDir)) * 0.7 + 0.3;
-    vec3 lit = tinted * vLightColor * diff + tinted * vAmbientColor * 0.6;
+    vec3 normal = vec3(0.0, 0.0, 1.0);
+    vec3 lightDir = length(vLightDir) > 1e-6
+        ? normalize(vLightDir)
+        : normal;
 
-    fragColor = vec4(lit, texColor.a * vColor.a);
+    float diff = max(dot(normal, lightDir), 0.0);
+
+    vec3 lighting =
+        vAmbientColor * 0.6 +
+        vLightColor * diff * 0.7;
+
+    vec3 lit = tinted * lighting;
+
+    float alpha = texColor.a * vColor.a;
+    fragColor = vec4(lit * alpha, alpha);
 }`;
 
 interface RectAttribs {
