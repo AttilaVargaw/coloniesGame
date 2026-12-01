@@ -24,6 +24,7 @@ export class WebglRenderManager {
     private toneMapQuadBuffer: WebGLBuffer | null = null
     private toneMapQuadIndexBuffer: WebGLBuffer | null = null
     private toneMapQuadIndexCount = 0
+    private toneMapQuadVao: WebGLVertexArrayObject | null = null
 
     constructor(private viewport: ViewportSystem) {
         this.sphereRenderer = new WebGLSphereRenderer(this.viewport)
@@ -77,6 +78,7 @@ export class WebglRenderManager {
             if(this.hdrDepthBuffer) gl.deleteRenderbuffer(this.hdrDepthBuffer)
             if(this.toneMapQuadBuffer) gl.deleteBuffer(this.toneMapQuadBuffer)
             if(this.toneMapQuadIndexBuffer) gl.deleteBuffer(this.toneMapQuadIndexBuffer)
+            if(this.toneMapQuadVao) gl.deleteVertexArray(this.toneMapQuadVao)
         }
 
         this.engine = null
@@ -160,15 +162,43 @@ export class WebglRenderManager {
         ])
         const indices = new Uint16Array([0, 1, 2, 2, 1, 3])
 
-        this.toneMapQuadBuffer = gl.createBuffer()!
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.toneMapQuadBuffer)
+        const vertexBuffer = gl.createBuffer()
+        if(!vertexBuffer) throw new Error("Failed to create tone map quad vertex buffer")
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
         gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
 
-        this.toneMapQuadIndexBuffer = gl.createBuffer()!
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.toneMapQuadIndexBuffer)
+        const indexBuffer = gl.createBuffer()
+        if(!indexBuffer) throw new Error("Failed to create tone map quad index buffer")
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
 
         this.toneMapQuadIndexCount = indices.length
+
+        // Create and configure VAO
+        const vao = gl.createVertexArray()
+        if(!vao) throw new Error("Failed to create tone map quad VAO")
+        gl.bindVertexArray(vao)
+
+        // Bind vertex buffer and configure position/texCoord attributes
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
+        const stride = 4 * 4
+        gl.enableVertexAttribArray(0) // position
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0)
+        gl.enableVertexAttribArray(1) // texCoord
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 2 * 4)
+
+        // Bind index buffer (captured in VAO)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null)
+
+        this.toneMapQuadBuffer = vertexBuffer
+        this.toneMapQuadIndexBuffer = indexBuffer
+        this.toneMapQuadIndexCount = indices.length
+        this.toneMapQuadVao = vao
     }
 
     private ensureHdrFramebuffer(gl: WebGL2RenderingContext): boolean {
@@ -252,15 +282,16 @@ export class WebglRenderManager {
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
         gl.uniform1i(this.sphereRenderer.extractBloomShader!.uniforms.texture, 0)
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereRenderer.quadVao)
-        gl.enableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.position)
-        gl.vertexAttribPointer(this.sphereRenderer.extractBloomShader!.attribs.position, 2, gl.FLOAT, false, 16, 0)
-        gl.enableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.texCoord)
-        gl.vertexAttribPointer(this.sphereRenderer.extractBloomShader!.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereRenderer.quadIndexBuffer)
+
+        // Bind VAO (contains vertex/index buffers and attribute config)
+        gl.bindVertexArray(this.sphereRenderer.quadVao)
+
         gl.drawElements(gl.TRIANGLES, this.sphereRenderer.quadIndexCount, gl.UNSIGNED_SHORT, 0)
-        gl.disableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.position)
-        gl.disableVertexAttribArray(this.sphereRenderer.extractBloomShader!.attribs.texCoord)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
@@ -313,15 +344,13 @@ export class WebglRenderManager {
         gl.bindTexture(gl.TEXTURE_2D, bloomTexture ?? this.hdrTexture)
 
         // Tone-mapped quad must not write depth
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.toneMapQuadBuffer)
-        gl.enableVertexAttribArray(this.toneMapBloomShader.attribs.position)
-        gl.vertexAttribPointer(this.toneMapBloomShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
-        gl.enableVertexAttribArray(this.toneMapBloomShader.attribs.texCoord)
-        gl.vertexAttribPointer(this.toneMapBloomShader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.toneMapQuadIndexBuffer)
+        // Bind VAO (contains vertex/index buffers and attribute config)
+        gl.bindVertexArray(this.toneMapQuadVao)
+
         gl.drawElements(gl.TRIANGLES, this.toneMapQuadIndexCount, gl.UNSIGNED_SHORT, 0)
-        gl.disableVertexAttribArray(this.toneMapBloomShader.attribs.position)
-        gl.disableVertexAttribArray(this.toneMapBloomShader.attribs.texCoord)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
 
         // Restore GL state
         gl.depthMask(depthMaskEnabled);

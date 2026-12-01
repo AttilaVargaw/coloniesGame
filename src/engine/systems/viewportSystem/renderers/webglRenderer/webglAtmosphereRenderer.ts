@@ -14,7 +14,7 @@ import { vec3, mat4, mat3 } from "gl-matrix"
 import chroma from "chroma-js"
 import {
     growFloatPool,
-    uploadInstanceBatch,
+    PersistentInstanceBuffer,
 } from "./webglRendererUtils"
 
 function srgbToLinear(value: number): number {
@@ -86,6 +86,7 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             return
         }
         this.pendingInstances.length = 0
+        this._currentWriteOffset = 0
 
         // Count eligible atmospheres (non-zero thickness) for capacity warning
         // This is an upper-bound estimate; actual accepted instances may differ due to validation
@@ -492,10 +493,15 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 const instanceCount = runLength
                 if(instanceCount === 0) continue
 
-                // Upload batch to GPU (capacity enforced during collection and batch building)
-                const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.atmosphereInstanceBufferCapacity)
-                this.instanceBuffer = upload.buffer
-                this.atmosphereInstanceBufferCapacity = upload.capacity
+                // Write directly to persistent mapped buffer (zero-copy)
+                // Use cumulative byte offset to support multiple batches (outside + inside)
+                const byteOffset = this._currentWriteOffset ?? 0
+                this.persistentInstanceBuffer!.write(batch, byteOffset)
+                this._currentWriteOffset = (this._currentWriteOffset ?? 0) + batch.byteLength
+                this.persistentInstanceBuffer!.flush(gl)
+
+                // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
+                gl.bindBuffer(gl.ARRAY_BUFFER, this.persistentInstanceBuffer!.getBuffer())
 
                 // Rebind instance buffer to VAO after potential reallocation
                 // Keeps atmosphereVao bound for draw
@@ -504,23 +510,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 // Set culling mode for this run
                 gl.enable(gl.CULL_FACE)
                 gl.cullFace(currentMode === 'outside' ? gl.FRONT : gl.BACK)
-
-                // Draw validation
-                // const indexBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING) as WebGLBuffer | null
-                // const indexBufferBytes = indexBuffer ? gl.getBufferParameter(gl.ELEMENT_ARRAY_BUFFER, gl.BUFFER_SIZE) : 0
-                // const instanceBufferBytes = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
-                // const expectedIndexBytes = this.sphereIndexCount * (this.sphereIndexType === gl.UNSIGNED_INT ? 4 : 2)
-                // console.log("[Atmosphere draw validation]", {
-                //     instanceCount,
-                //     sphereIndexCount: this.sphereIndexCount,
-                //     sphereIndexType: this.sphereIndexType,
-                //     expectedIndexBytes,
-                //     actualIndexBytes: indexBufferBytes,
-                //     expectedInstanceBytes: instanceCount * 180,
-                //     actualInstanceBytes: instanceBufferBytes,
-                //     instanceBufferCapacity: this.atmosphereInstanceBufferCapacity,
-                //     vaoBound: gl.getParameter(gl.VERTEX_ARRAY_BINDING) === this.atmosphereVao,
-                // })
 
                 // Detailed attribute buffer validation
                 const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
@@ -592,41 +581,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                     0,
                     instanceCount
                 )
-
-                // Check immediately after this exact draw
-                const postError = gl.getError()
-
-                console.log("[Atmosphere draw result]", {
-                    instanceCount,
-                    indexCount: this.sphereIndexCount,
-                    indexType: this.sphereIndexType,
-                    maxIndex: this.sphereMaxIndex,
-                    postError,
-                    failed: postError !== gl.NO_ERROR,
-                })
-
-                // Include the active VAO and buffers in that same log
-                console.log("[Atmosphere draw bindings]", {
-                    vaoMatches:
-                        gl.getParameter(gl.VERTEX_ARRAY_BINDING) === this.atmosphereVao,
-
-                    indexBufferMatches:
-                        gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING) ===
-                        this.sphereIndexBuffer,
-
-                    vertexBufferBytes: this.sphereVertexBuffer
-                        ? (() => {
-                            const previous = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
-                            gl.bindBuffer(gl.ARRAY_BUFFER, this.sphereVertexBuffer);
-                            const bytes = gl.getBufferParameter(
-                                gl.ARRAY_BUFFER,
-                                gl.BUFFER_SIZE
-                            );
-                            gl.bindBuffer(gl.ARRAY_BUFFER, previous);
-                            return bytes;
-                        })()
-                        : -1,
-                })
             }
         } finally {
             // Restore GL state
@@ -662,10 +616,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     }
 
     private rebindInstanceBufferToVao(gl: WebGL2RenderingContext, expectedInstanceCount: number): void {
-        if(!this.instanceBuffer || !this.atmosphereVao) return
+        if(!this.persistentInstanceBuffer || !this.atmosphereVao) return
         const previousArrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
         gl.bindVertexArray(this.atmosphereVao)
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.persistentInstanceBuffer.getBuffer())
 
         // Verify buffer has enough capacity for the draw call
         const bufferSize = gl.getBufferParameter(gl.ARRAY_BUFFER, gl.BUFFER_SIZE)
@@ -720,10 +674,12 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
     private outsideBatchBuffer: Float32Array = new Float32Array(0)
     private insideBatchBuffer: Float32Array = new Float32Array(0)
     private atmosphereInstanceBufferCapacity = 0
+    private persistentInstanceBuffer: PersistentInstanceBuffer | null = null
     private pendingInstances: Array<{ depth: number; offset: number; entityId: string }> = []
     private hdrFramebuffer: WebGLFramebuffer | null = null
     private atmosphereVao: WebGLVertexArrayObject | null = null
     private _capacityWarningIssued = false
+    private _currentWriteOffset = 0
 
     private view = mat4.create()
     private projection = mat4.create()
@@ -761,6 +717,10 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
             this.initBuffers()
 
+            // Initialize persistent instance buffer (zero-copy CPU→GPU uploads)
+            // 256 instances * 45 floats * 4 bytes = 46,080 bytes initial capacity
+            this.persistentInstanceBuffer = new PersistentInstanceBuffer(gl, this.INITIAL_ATMOSPHERE_CAPACITY * INSTANCE_STRIDE * 4)
+
             this.sphereInstancePool = new Float32Array(this.INITIAL_ATMOSPHERE_CAPACITY * INSTANCE_STRIDE)
         } catch(error) {
             this.disposeGpuResources(gl)
@@ -796,6 +756,12 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
         this.outsideBatchBuffer = new Float32Array(0)
         this.insideBatchBuffer = new Float32Array(0)
         this.pendingInstances.length = 0
+
+        // Persistent instance buffer
+        if(this.persistentInstanceBuffer) {
+            this.persistentInstanceBuffer.destroy()
+            this.persistentInstanceBuffer = null
+        }
 
         this._skyColorByEntity.clear()
         this._transmittanceApproxByEntity.clear()
@@ -850,17 +816,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
 
         const { indices, normals, positions } = createSphereMesh(4)
 
-        // // Validate mesh data
-        // console.log("[Atmosphere mesh raw]", {
-        //     positions: positions.length,
-        //     normals: normals.length,
-        //     positionVertices: positions.length / 3,
-        //     normalVertices: normals.length / 3,
-        //     indices: indices.length,
-        //     maxIndex: Math.max(...indices),
-        //     expectedVertexBytes: (positions.length / 3) * 24,
-        // })
-
         if(positions.length !== normals.length) {
             throw new Error("Sphere mesh position and normal counts don't match")
         }
@@ -889,13 +844,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             throw new Error(`Sphere vertex buffer size mismatch: expected ${vertexCount * 24}, got ${interleaved.byteLength}`)
         }
 
-        // console.log("[Atmosphere mesh interleaved]", {
-        //     vertexCount,
-        //     interleavedFloats: interleaved.length,
-        //     interleavedBytes: interleaved.byteLength,
-        //     expectedBytes: vertexCount * 24,
-        // })
-
         // Save previous GL state for restoration
         const previousVao = this.gl.getParameter(this.gl.VERTEX_ARRAY_BINDING)
         const previousArrayBuffer = this.gl.getParameter(this.gl.ARRAY_BUFFER_BINDING)
@@ -916,10 +864,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
             this.gl.bindBuffer(this.gl.ARRAY_BUFFER, vertexBuffer)
             this.gl.bufferData(this.gl.ARRAY_BUFFER, interleaved, this.gl.STATIC_DRAW)
 
-            // console.log("[Sphere GPU buffer]", {
-            //     uploadedBytes: this.gl.getBufferParameter(this.gl.ARRAY_BUFFER, this.gl.BUFFER_SIZE),
-            // })
-
             // Validate uploaded vertex buffer
             const uploadedBytes = this.gl.getBufferParameter(this.gl.ARRAY_BUFFER, this.gl.BUFFER_SIZE)
             if(uploadedBytes !== interleaved.byteLength) {
@@ -939,14 +883,6 @@ export class WebGLAtmosphereRenderer extends WebGLBaseRenderer<WebGLAtmosphereNo
                 if(indices[i] > maxIndex) maxIndex = indices[i]
             }
             this.sphereMaxIndex = maxIndex
-            // console.log("[Atmosphere geometry]", {
-            //     vertexCount,
-            //     maxIndex,
-            //     indexCount: indices.length,
-            //     indexBufferBytes: indices.byteLength,
-            //     vertexBufferBytes: interleaved.byteLength,
-            //     indicesValid: maxIndex < vertexCount,
-            // })
 
             instanceBuffer = this.gl.createBuffer()
             if(!instanceBuffer) throw new Error("Failed to create instance buffer")

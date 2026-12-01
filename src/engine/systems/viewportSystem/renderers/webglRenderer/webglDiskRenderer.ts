@@ -17,7 +17,7 @@ import chroma from "chroma-js"
 import {
     setupInstancedAttrib,
     bindPageTexture,
-    uploadInstanceBatch,
+    PersistentInstanceBuffer,
 } from "./webglRendererUtils"
 
 type UVRect = { u0: number; v0: number; u1: number; v1: number }
@@ -52,13 +52,16 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
     private vao: WebGLVertexArrayObject | null = null
     private indexCount = 0
     private atlas!: WebGLTextureAtlas
-    protected instanceBuffer: WebGLBuffer | null = null
+    private persistentInstanceBuffer: PersistentInstanceBuffer | null = null
     private instanceBufferCapacity = 0
+    private _currentWriteOffset = 0
 
     drawNodes(): void {
         if(!this.engine || !this.atlas || !this.gl || !this.shader || !this.viewportSystem.camera) {
             return
         }
+
+        this._currentWriteOffset = 0
 
         const { camera } = this.viewportSystem
 
@@ -142,12 +145,15 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
                 floatOffset += 4
             }
 
-            const upload = uploadInstanceBatch(gl, this.instanceBuffer, pool, this.instanceBufferCapacity)
-            this.instanceBuffer = upload.buffer
-            this.instanceBufferCapacity = upload.capacity
+            // Write directly to persistent mapped buffer (zero-copy)
+            // Use cumulative byte offset to support multiple batches (multiple pages)
+            const byteOffset = this._currentWriteOffset
+            this.persistentInstanceBuffer!.write(pool, byteOffset)
+            this._currentWriteOffset += pool.byteLength
+            this.persistentInstanceBuffer!.flush(gl)
 
-            // Explicitly bind instance buffer before configuring its attributes
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+            // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.persistentInstanceBuffer!.getBuffer())
 
             const stride = floatsPerInstance * 4
             setupInstancedAttrib(gl, this.shader.attribs.instanceModel, 4, 0, stride)
@@ -168,16 +174,6 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
             }
 
             gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0, items.length)
-
-            // Check immediately after this exact draw
-            const postError = gl.getError()
-            console.log("[Disk draw result]", {
-                instanceCount: items.length,
-                indexCount: this.indexCount,
-                indexType: gl.UNSIGNED_SHORT,
-                postError,
-                failed: postError !== gl.NO_ERROR,
-            })
         }
 
         // Unbind VAO and restore GL state
@@ -289,9 +285,9 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
         // Unbind VAO
         gl.bindVertexArray(null)
 
-        this.instanceBuffer = gl.createBuffer()
-        if(!this.instanceBuffer) throw new Error("Failed to create instance buffer")
-        this.instanceBufferCapacity = 0
+        // Initialize persistent instance buffer (zero-copy CPU→GPU uploads)
+        // 256 instances * 23 floats * 4 bytes = 23,552 bytes initial capacity
+        this.persistentInstanceBuffer = new PersistentInstanceBuffer(gl, 256 * 23 * 4)
     }
 
     removeFromEngine(): this {
@@ -309,9 +305,10 @@ export class WebGLDiskRenderer extends WebGLBaseRenderer<WebGLRingNode> {
                 this.gl.deleteBuffer(this.indexBuffer)
                 this.indexBuffer = null
             }
-            if(this.instanceBuffer) {
-                this.gl.deleteBuffer(this.instanceBuffer)
-                this.instanceBuffer = null
+            // Persistent instance buffer
+            if(this.persistentInstanceBuffer) {
+                this.persistentInstanceBuffer.destroy()
+                this.persistentInstanceBuffer = null
             }
         }
         return super.removeFromEngine()

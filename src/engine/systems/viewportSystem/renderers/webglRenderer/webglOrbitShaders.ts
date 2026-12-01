@@ -9,7 +9,7 @@ void main() {
 }`;
 
 export const FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
+precision highp float;
 uniform vec4 uColor;
 layout(location = 0) out vec4 fragColor;
 void main() {

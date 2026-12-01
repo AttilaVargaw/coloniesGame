@@ -29,7 +29,7 @@ void main() {
 }`;
 
 export const DISK_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 vTexCoord;
 in vec4 vInstanceUV;
 in vec3 vInstanceColor;

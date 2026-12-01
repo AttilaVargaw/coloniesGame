@@ -17,7 +17,7 @@ import {
     setupInstancedAttrib,
     bindPageTexture,
     growFloatPool,
-    uploadInstanceBatch,
+    PersistentInstanceBuffer,
     groupInstancesByPage,
 } from "./webglRendererUtils"
 
@@ -46,7 +46,9 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     private rectBatchBuffer: Float32Array | null = null
     private readonly pendingInstances: Array<{ page: number; depth: number; offset: number }> = []
     private readonly parseColorCache = new Map<string, [number, number, number]>()
+    private persistentInstanceBuffer: PersistentInstanceBuffer | null = null
     private instanceBufferCapacity = 0
+    private _currentWriteOffset = 0
 
     private ensureRectCapacity(count: number): void {
         const needed = count * 23
@@ -90,8 +92,9 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
     private initInstanceBuffer() {
         if(!this.gl) return
 
-        this.instanceBuffer = this.gl.createBuffer()
-        if(!this.instanceBuffer) throw new Error("Failed to create instance buffer")
+        // Initialize persistent instance buffer (zero-copy CPU→GPU uploads)
+        // 256 instances * 23 floats * 4 bytes = 23,552 bytes initial capacity
+        this.persistentInstanceBuffer = new PersistentInstanceBuffer(this.gl, this.INITIAL_RECT_CAPACITY * 23 * 4)
     }
 
     private initBuffers() {
@@ -195,6 +198,7 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
         }
 
         this.pendingInstances.length = 0
+        this._currentWriteOffset = 0
 
         const { camera } = this.viewportSystem
         const showCheckerPattern = this.engine.getDebugManager().debugflags.showCheckerPattern
@@ -351,12 +355,15 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
                     batch.set(this.rectInstancePool!.subarray(instances[i].offset, instances[i].offset + 23), i * 23)
                 }
 
-                const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.instanceBufferCapacity)
-                this.instanceBuffer = upload.buffer
-                this.instanceBufferCapacity = upload.capacity
+                // Write directly to persistent mapped buffer (zero-copy)
+                // Use cumulative byte offset to support multiple batches (multiple pages)
+                const byteOffset = this._currentWriteOffset
+                this.persistentInstanceBuffer!.write(batch, byteOffset)
+                this._currentWriteOffset += batch.byteLength
+                this.persistentInstanceBuffer!.flush(gl)
 
                 // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
-                gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+                gl.bindBuffer(gl.ARRAY_BUFFER, this.persistentInstanceBuffer!.getBuffer())
 
                 setupInstancedAttrib(gl, this.shader!.attribs.instanceTranslation, 2, 0, instanceStride)
                 setupInstancedAttrib(gl, this.shader!.attribs.instanceScale, 2, 2 * 4, instanceStride)
@@ -379,16 +386,6 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
                 }
 
                 gl.drawElementsInstanced(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0, instances.length)
-
-                // Check immediately after this exact draw
-                const postError = gl.getError()
-                console.log("[Rect draw result]", {
-                    instanceCount: instances.length,
-                    indexCount: this.quadIndexCount,
-                    indexType: gl.UNSIGNED_SHORT,
-                    postError,
-                    failed: postError !== gl.NO_ERROR,
-                })
             }
         } finally {
             // Restore GL state
@@ -469,9 +466,10 @@ export class WebGLRectRenderer extends WebGLBaseRenderer<RectNode> {
                 this.gl.deleteBuffer(this.quadIndexBuffer)
                 this.quadIndexBuffer = null
             }
-            if(this.instanceBuffer) {
-                this.gl.deleteBuffer(this.instanceBuffer)
-                this.instanceBuffer = null
+            // Persistent instance buffer
+            if(this.persistentInstanceBuffer) {
+                this.persistentInstanceBuffer.destroy()
+                this.persistentInstanceBuffer = null
             }
             if(this.atlas) this.atlas.dispose(this.gl)
         }

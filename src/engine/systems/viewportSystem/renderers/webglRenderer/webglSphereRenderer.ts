@@ -22,7 +22,7 @@ import {
     setupInstancedAttrib,
     bindPageTexture,
     growFloatPool,
-    uploadInstanceBatch,
+    PersistentInstanceBuffer,
 } from "./webglRendererUtils"
 
 type SortedGroups = [string, Group[]][]
@@ -77,7 +77,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     private readonly MAX_SPHERE_INSTANCES = 256
     private sphereInstancePool: Float32Array | null = null
     private sphereBatchBuffer: Float32Array | null = null
-    private sphereInstanceBufferCapacity = 0
+    private persistentInstanceBuffer: PersistentInstanceBuffer | null = null
     private pendingInstances: Group[] = []
     private groupsMap = new Map<string, Group[]>()
     private cellIndexCache = new Map<string, number>()
@@ -95,7 +95,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
     public blurFramebufferB: WebGLFramebuffer | null = null
     public blurTextureB: WebGLTexture | null = null
     public blurShader: ShaderProgram<BlurAttribs, BlurUniforms> | null = null
-    public quadVao: WebGLBuffer | null = null
+    public quadVao: WebGLVertexArrayObject | null = null
     public quadIndexBuffer: WebGLBuffer | null = null
     public quadIndexCount = 0
     public hdrFramebuffer: WebGLFramebuffer | null = null
@@ -524,10 +524,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         gl.uniform1f(shader.uniforms.tintAlpha, 0)
         gl.uniform1f(shader.uniforms.time, performance.now() / 1000.0)
 
-        if(!this.instanceBuffer) {
-            this.instanceBuffer = gl.createBuffer()
-        }
-
         let lastDayPage = -1
         let lastNightPage = -1
         let lastRoughnessPage = -1
@@ -559,12 +555,14 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 batch.set(this.sphereInstancePool!.subarray(instances[i].offset, instances[i].offset + 43), i * 43)
             }
 
-            const upload = uploadInstanceBatch(gl, this.instanceBuffer, batch, this.sphereInstanceBufferCapacity)
-            this.instanceBuffer = upload.buffer
-            this.sphereInstanceBufferCapacity = upload.capacity
+            // Write directly to persistent mapped buffer (zero-copy)
+            const byteOffset = 0
+            this.persistentInstanceBuffer!.write(batch, byteOffset)
+            // Flush pending uploads if using fallback mode
+            this.persistentInstanceBuffer!.flush(gl)
 
             // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.persistentInstanceBuffer!.getBuffer())
 
             const instanceStride = 43 * 4
             setupInstancedAttrib(gl, modelLoc, 4, 0, instanceStride)
@@ -586,15 +584,15 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
                 const entityId = instances[0].entityId
                 const atmosphereTransmittance = this.atmosphereRenderer?.getAtmosphereTransmittanceApproxForEntity?.(entityId) ?? 1.0
                 gl.uniform1f(shader.uniforms.atmosphereTransmittance, atmosphereTransmittance)
-                
+
                 // Terrain shadows debug flag
                 const terrainShadowsEnabled = this.engine?.getDebugManager().debugflags.showTerrainShadows ?? false
                 gl.uniform1f(shader.uniforms.terrainShadowsEnabled, terrainShadowsEnabled ? 1.0 : 0.0)
-                
+
                 // Terminator diagnostic debug flag
                 const terminatorDiagnostic = this.engine?.getDebugManager().debugflags.showTerminatorDiagnostic ?? false
                 gl.uniform1f(shader.uniforms.terminatorDiagnostic, terminatorDiagnostic ? 1.0 : 0.0)
-                
+
                 // Normal map debug flag
                 const showNormalMap = this.engine?.getDebugManager().debugflags.showNormalMap ?? true
                 gl.uniform1f(shader.uniforms.showNormalMap, showNormalMap ? 1.0 : 0.0)
@@ -615,19 +613,9 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             }
 
             gl.drawElementsInstanced(gl.TRIANGLES, mesh.indexCount, mesh.indexType, 0, instances.length)
-
-            // Check immediately after this exact draw
-            const postError = gl.getError()
-            console.log("[Sphere draw result]", {
-                instanceCount: instances.length,
-                indexCount: mesh.indexCount,
-                indexType: mesh.indexType,
-                postError,
-                failed: postError !== gl.NO_ERROR,
-            })
         }
 
-gl.disable(gl.DEPTH_TEST)
+        gl.disable(gl.DEPTH_TEST)
         gl.disable(gl.CULL_FACE)
 
         // Unbind VAO (instance attribute state stays in VAO)
@@ -672,15 +660,14 @@ gl.disable(gl.DEPTH_TEST)
         gl.activeTexture(gl.TEXTURE0)
         gl.bindTexture(gl.TEXTURE_2D, this.hdrTexture)
         gl.uniform1i(this.extractBloomShader.uniforms.texture, 0)
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVao)
-        gl.enableVertexAttribArray(this.extractBloomShader.attribs.position)
-        gl.vertexAttribPointer(this.extractBloomShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
-        gl.enableVertexAttribArray(this.extractBloomShader.attribs.texCoord)
-        gl.vertexAttribPointer(this.extractBloomShader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
+
+        // Bind VAO (contains vertex/index buffers and attribute config)
+        gl.bindVertexArray(this.quadVao)
+
         gl.drawElements(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0)
-        gl.disableVertexAttribArray(this.extractBloomShader.attribs.position)
-        gl.disableVertexAttribArray(this.extractBloomShader.attribs.texCoord)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null)
         gl.viewport(0, 0, gl.canvas.width, gl.canvas.height)
@@ -759,14 +746,40 @@ gl.disable(gl.DEPTH_TEST)
         ])
         const indices = new Uint16Array([0, 1, 2, 2, 1, 3])
 
-        this.quadVao = gl.createBuffer()
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVao)
+        const vertexBuffer = gl.createBuffer()
+        if(!vertexBuffer) throw new Error("Failed to create quad vertex buffer")
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
         gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW)
 
-        this.quadIndexBuffer = gl.createBuffer()
-        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
+        const indexBuffer = gl.createBuffer()
+        if(!indexBuffer) throw new Error("Failed to create quad index buffer")
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW)
+        this.quadIndexCount = indices.length
 
+        // Create and configure VAO
+        const vao = gl.createVertexArray()
+        if(!vao) throw new Error("Failed to create quad VAO")
+        gl.bindVertexArray(vao)
+
+        // Bind vertex buffer and configure position/texCoord attributes
+        gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
+        const stride = 4 * 4
+        gl.enableVertexAttribArray(0) // position
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0)
+        gl.enableVertexAttribArray(1) // texCoord
+        gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 2 * 4)
+
+        // Bind index buffer (captured in VAO)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
+
+        // Unbind VAO
+        gl.bindVertexArray(null)
+        gl.bindBuffer(gl.ARRAY_BUFFER, null)
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null)
+
+        this.quadVao = vao
+        this.quadIndexBuffer = indexBuffer
         this.quadIndexCount = indices.length
     }
 
@@ -815,23 +828,19 @@ gl.disable(gl.DEPTH_TEST)
             gl.bindTexture(gl.TEXTURE_2D, sourceTexture)
             gl.uniform1i(this.blurShader.uniforms.texture, 0)
 
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVao)
-            gl.enableVertexAttribArray(this.blurShader.attribs.position)
-            gl.vertexAttribPointer(this.blurShader.attribs.position, 2, gl.FLOAT, false, 16, 0)
-            gl.enableVertexAttribArray(this.blurShader.attribs.texCoord)
-            gl.vertexAttribPointer(this.blurShader.attribs.texCoord, 2, gl.FLOAT, false, 16, 8)
+            // Bind VAO (contains vertex/index buffers and attribute config)
+            gl.bindVertexArray(this.quadVao)
 
-            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.quadIndexBuffer)
             gl.drawElements(gl.TRIANGLES, this.quadIndexCount, gl.UNSIGNED_SHORT, 0)
 
-            gl.disableVertexAttribArray(this.blurShader.attribs.position)
-            gl.disableVertexAttribArray(this.blurShader.attribs.texCoord)
+            // Unbind VAO
+            gl.bindVertexArray(null)
         } finally {
             // Restore GL state
             gl.depthMask(depthMaskWasEnabled)
-            if (depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST)
-            if (blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND)
-            if (cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE)
+            if(depthTestWasEnabled) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST)
+            if(blendWasEnabled) gl.enable(gl.BLEND); else gl.disable(gl.BLEND)
+            if(cullFaceWasEnabled) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE)
             gl.useProgram(currentProgram)
             gl.bindFramebuffer(gl.FRAMEBUFFER, currentFBO)
             gl.viewport(currentViewport[0], currentViewport[1], currentViewport[2], currentViewport[3])
@@ -906,6 +915,10 @@ gl.disable(gl.DEPTH_TEST)
         this.heightAtlas.addTexture("__flat__", flatHeight)
 
         this.initBuffers()
+
+        // Initialize persistent instance buffer (zero-copy CPU→GPU uploads)
+        // 256 instances * 43 floats * 4 bytes = 43,008 bytes initial capacity
+        this.persistentInstanceBuffer = new PersistentInstanceBuffer(this.gl!, this.MAX_SPHERE_INSTANCES * 43 * 4)
 
         this.sphereInstancePool = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
         this.sphereBatchBuffer = new Float32Array(this.MAX_SPHERE_INSTANCES * 43)
@@ -1035,10 +1048,13 @@ gl.disable(gl.DEPTH_TEST)
             if(this.blurTextureA) this.gl.deleteTexture(this.blurTextureA)
             if(this.blurFramebufferB) this.gl.deleteFramebuffer(this.blurFramebufferB)
             if(this.blurTextureB) this.gl.deleteTexture(this.blurTextureB)
-            if(this.quadVao) this.gl.deleteBuffer(this.quadVao)
+            if(this.quadVao) this.gl.deleteVertexArray(this.quadVao)
             if(this.quadIndexBuffer) this.gl.deleteBuffer(this.quadIndexBuffer)
-            // Instance buffer
-            if(this.instanceBuffer) this.gl.deleteBuffer(this.instanceBuffer)
+            // Persistent instance buffer
+            if(this.persistentInstanceBuffer) {
+                this.persistentInstanceBuffer.destroy()
+                this.persistentInstanceBuffer = null
+            }
             // Texture atlases
             this.atlas?.dispose(this.gl)
             this.nightAtlas?.dispose(this.gl)
