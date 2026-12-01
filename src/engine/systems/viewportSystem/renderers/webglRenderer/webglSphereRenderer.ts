@@ -20,7 +20,6 @@ import chroma from "chroma-js"
 import { WebGLAtmosphereRenderer } from "./webglAtmosphereRenderer"
 import {
     setupInstancedAttrib,
-    resetInstancedAttrib,
     bindPageTexture,
     growFloatPool,
     uploadInstanceBatch,
@@ -67,6 +66,7 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
         indexBuffer: WebGLBuffer
         indexCount: number
         indexType: number
+        vao: WebGLVertexArrayObject
     }> = []
     private atlas!: WebGLTextureAtlas
     private nightAtlas!: WebGLTextureAtlas
@@ -528,8 +528,6 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             this.instanceBuffer = gl.createBuffer()
         }
 
-        const instanceStride = 43 * 4
-
         let lastDayPage = -1
         let lastNightPage = -1
         let lastRoughnessPage = -1
@@ -551,14 +549,8 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             const mesh = this.sphereMeshData[meshIndex]
             if(!mesh) continue
 
-            gl.bindBuffer(gl.ARRAY_BUFFER, mesh.vertexBuffer)
-            const stride = 6 * 4
-            gl.enableVertexAttribArray(shader.attribs.position)
-            gl.vertexAttribPointer(shader.attribs.position, 3, gl.FLOAT, false, stride, 0)
-            gl.enableVertexAttribArray(shader.attribs.normal)
-            gl.vertexAttribPointer(shader.attribs.normal, 3, gl.FLOAT, false, stride, 3 * 4)
-
-            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indexBuffer)
+            // Bind mesh VAO (contains vertex/index buffers and position/normal attributes)
+            gl.bindVertexArray(mesh.vao)
 
             const totalFloats = instances.length * 43
             this.sphereBatchBuffer = growFloatPool(this.sphereBatchBuffer, totalFloats, this.MAX_SPHERE_INSTANCES * 43)
@@ -571,9 +563,10 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             this.instanceBuffer = upload.buffer
             this.sphereInstanceBufferCapacity = upload.capacity
 
-            // Bind instance buffer for instance attribute setup (uploadInstanceBatch restores previous binding)
+            // Bind instance buffer for instance attribute setup (VAO is bound, captures this)
             gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer)
 
+            const instanceStride = 43 * 4
             setupInstancedAttrib(gl, modelLoc, 4, 0, instanceStride)
             setupInstancedAttrib(gl, modelLoc + 1, 4, 16, instanceStride)
             setupInstancedAttrib(gl, modelLoc + 2, 4, 32, instanceStride)
@@ -634,23 +627,11 @@ export class WebGLSphereRenderer extends WebGLBaseRenderer<WebGLSphereNode> {
             })
         }
 
-        gl.disable(gl.DEPTH_TEST)
+gl.disable(gl.DEPTH_TEST)
         gl.disable(gl.CULL_FACE)
 
-        resetInstancedAttrib(gl, modelLoc)
-        resetInstancedAttrib(gl, modelLoc + 1)
-resetInstancedAttrib(gl, modelLoc + 2)
-        resetInstancedAttrib(gl, modelLoc + 3)
-        resetInstancedAttrib(gl, normalMatrixLoc)
-        resetInstancedAttrib(gl, normalMatrixLoc + 1)
-        resetInstancedAttrib(gl, normalMatrixLoc + 2)
-        resetInstancedAttrib(gl, shader.attribs.instanceLightDir)
-        resetInstancedAttrib(gl, shader.attribs.instanceLightColor)
-        resetInstancedAttrib(gl, shader.attribs.instanceTexTransform)
-        resetInstancedAttrib(gl, shader.attribs.instanceEmissiveCloudRotation)
-        resetInstancedAttrib(gl, shader.attribs.instanceShadowParams)
-        gl.disableVertexAttribArray(shader.attribs.position)
-        gl.disableVertexAttribArray(shader.attribs.normal)
+        // Unbind VAO (instance attribute state stays in VAO)
+        gl.bindVertexArray(null)
 
         // Restore GL state
         if(depthTestWasEnabled) gl.enable(gl.DEPTH_TEST)
@@ -954,20 +935,44 @@ resetInstancedAttrib(gl, modelLoc + 2)
                 interleaved[base + 5] = mesh.normals[posBase + 2]
             }
 
-            const vertexBuffer = gl.createBuffer()!
+            const vertexBuffer = gl.createBuffer()
+            if(!vertexBuffer) throw new Error("Failed to create sphere vertex buffer")
             gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
             gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW)
 
-            const indexBuffer = gl.createBuffer()!
+            const indexBuffer = gl.createBuffer()
+            if(!indexBuffer) throw new Error("Failed to create sphere index buffer")
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
             gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.indices, gl.STATIC_DRAW)
             const indexType = mesh.indices instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT
+
+            // Create and configure VAO
+            const vao = gl.createVertexArray()
+            if(!vao) throw new Error("Failed to create sphere VAO")
+            gl.bindVertexArray(vao)
+
+            // Bind vertex buffer and configure position/normal attributes
+            gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer)
+            const stride = 6 * 4
+            gl.enableVertexAttribArray(this.shader!.attribs.position)
+            gl.vertexAttribPointer(this.shader!.attribs.position, 3, gl.FLOAT, false, stride, 0)
+            gl.enableVertexAttribArray(this.shader!.attribs.normal)
+            gl.vertexAttribPointer(this.shader!.attribs.normal, 3, gl.FLOAT, false, stride, 3 * 4)
+
+            // Bind index buffer (captured in VAO)
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer)
+
+            // Unbind VAO
+            gl.bindVertexArray(null)
+            gl.bindBuffer(gl.ARRAY_BUFFER, null)
+            gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null)
 
             this.sphereMeshData.push({
                 vertexBuffer,
                 indexBuffer,
                 indexCount: mesh.indices.length,
                 indexType,
+                vao
             })
         }
     }
@@ -1022,6 +1027,7 @@ resetInstancedAttrib(gl, modelLoc + 2)
             for(const mesh of this.sphereMeshData) {
                 if(mesh.vertexBuffer) this.gl.deleteBuffer(mesh.vertexBuffer)
                 if(mesh.indexBuffer) this.gl.deleteBuffer(mesh.indexBuffer)
+                if(mesh.vao) this.gl.deleteVertexArray(mesh.vao)
             }
             if(this.bloomFramebuffer) this.gl.deleteFramebuffer(this.bloomFramebuffer)
             if(this.bloomTexture) this.gl.deleteTexture(this.bloomTexture)
