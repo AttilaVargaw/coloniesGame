@@ -23,6 +23,8 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 12
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,8 +41,13 @@ jobs:
           TAURI_SKIP_RUST: 1
           GITHUB_PAGES: "true"
 
+      - name: Verify build output
+        run: |
+          test -d dist
+          test -f dist/index.html
+
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v7
         with:
           path: dist
 
